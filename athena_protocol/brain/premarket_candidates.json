@@ -1,0 +1,267 @@
+{
+  "scan_time": "2026-04-17",
+  "candidate_count": 29,
+  "candidates": [
+    {
+      "symbol": "SOXS",
+      "last_price": 20.28,
+      "annualized_vol": 1.313,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "JDST",
+      "last_price": 29.34,
+      "annualized_vol": 1.1847,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "BLNK",
+      "last_price": 0.67,
+      "annualized_vol": 1.1698,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "UVXY",
+      "last_price": 38.85,
+      "annualized_vol": 1.1353,
+      "leverage": "2x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "ZSL",
+      "last_price": 20.25,
+      "annualized_vol": 1.1338,
+      "leverage": "2x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "SPCE",
+      "last_price": 3.06,
+      "annualized_vol": 1.13,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "LABD",
+      "last_price": 13.57,
+      "annualized_vol": 1.1022,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "DNA",
+      "last_price": 7.95,
+      "annualized_vol": 1.0892,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "DUST",
+      "last_price": 44.48,
+      "annualized_vol": 1.026,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "NAIL",
+      "last_price": 41.21,
+      "annualized_vol": 0.9588,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "DFEN",
+      "last_price": 71.44,
+      "annualized_vol": 0.9488,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "RIOT",
+      "last_price": 16.92,
+      "annualized_vol": 0.909,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "RGTI",
+      "last_price": 19.45,
+      "annualized_vol": 0.9009,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "WEBS",
+      "last_price": 20.75,
+      "annualized_vol": 0.8636,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "WEBL",
+      "last_price": 23.12,
+      "annualized_vol": 0.8569,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "TECS",
+      "last_price": 13.66,
+      "annualized_vol": 0.8569,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "MARA",
+      "last_price": 11.55,
+      "annualized_vol": 0.8187,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "WANT",
+      "last_price": 45.07,
+      "annualized_vol": 0.8033,
+      "leverage": "2x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "UCO",
+      "last_price": 41.68,
+      "annualized_vol": 0.7431,
+      "leverage": "2x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "AMC",
+      "last_price": 1.61,
+      "annualized_vol": 0.7371,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "PLUG",
+      "last_price": 2.86,
+      "annualized_vol": 0.7318,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "VXX",
+      "last_price": 29.3,
+      "annualized_vol": 0.731,
+      "leverage": "2x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "SCO",
+      "last_price": 7.72,
+      "annualized_vol": 0.7205,
+      "leverage": "2x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "SQQQ",
+      "last_price": 58.61,
+      "annualized_vol": 0.711,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "TZA",
+      "last_price": 5.43,
+      "annualized_vol": 0.7093,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "TNA",
+      "last_price": 56.54,
+      "annualized_vol": 0.7068,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "TQQQ",
+      "last_price": 56.43,
+      "annualized_vol": 0.7055,
+      "leverage": "3x",
+      "is_leveraged_etf": true,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "BBBY",
+      "last_price": 5.21,
+      "annualized_vol": 0.7051,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    },
+    {
+      "symbol": "LCID",
+      "last_price": 7.7,
+      "annualized_vol": 0.6961,
+      "leverage": "1x",
+      "is_leveraged_etf": false,
+      "avg_premium": null,
+      "total_oi": null
+    }
+  ]
+}

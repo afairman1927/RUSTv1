@@ -5,15 +5,259 @@ import { RSI, MACD, SMA, EMA, BollingerBands, ATR } from 'technicalindicators';
 import { createServer as createViteServer } from 'vite';
 import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
+import { execFile, spawn } from 'child_process';
+import { promisify } from 'util';
+import path from 'path';
+import { promises as fs } from 'fs';
 
 const yahooFinance = new YahooFinance();
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
+const HMR_PORT = Number(process.env.VITE_HMR_PORT || PORT + 1);
+const SYSTEM_SUBSCRIBE_COUNT = Number(process.env.ATHENA_SYSTEM_SUBSCRIBE_COUNT || 4);
 const server = createServer(app);
 const wss = new WebSocketServer({ server });
+const execFileAsync = promisify(execFile);
+const legacyManualWatchlistPath = path.join(process.cwd(), 'athena_protocol', 'manual_watchlist.json');
+const operatorOverridesPath = path.join(process.cwd(), 'athena_protocol', 'operator_overrides.json');
+const stopStackScriptPath = path.join(process.cwd(), 'stop_athena_stack.bat');
 
 app.use(cors());
 app.use(express.json());
+
+function sanitizeTicker(value: string) {
+  return value.trim().toUpperCase().replace(/[^A-Z.^-]/g, '');
+}
+
+type OverrideLane = 'override' | 'vix';
+type OverrideSideBias = 'neutral' | 'call' | 'put' | 'both';
+type OperatorOverride = {
+  id: string;
+  ticker: string;
+  side_bias: OverrideSideBias;
+  expiry: string;
+  thesis: string;
+  priority: number;
+  pinned: boolean;
+  lane: OverrideLane;
+};
+type QueueSource = 'system' | 'override' | 'vix';
+type SubscriptionQueueItem = {
+  symbol: string;
+  source: QueueSource;
+  pinned: boolean;
+  side_bias: OverrideSideBias;
+  expiry: string;
+  thesis: string;
+  priority: number;
+};
+
+function createOverrideId() {
+  return `override-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function sanitizeOverrideLane(value: unknown): OverrideLane {
+  return String(value).trim().toLowerCase() === 'vix' ? 'vix' : 'override';
+}
+
+function sanitizeSideBias(value: unknown): OverrideSideBias {
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === 'call' || normalized === 'put' || normalized === 'both') {
+    return normalized;
+  }
+  return 'neutral';
+}
+
+function normalizeOverride(raw: any, index: number): OperatorOverride | null {
+  const ticker = sanitizeTicker(String(raw?.ticker ?? raw?.symbol ?? ''));
+  if (!ticker) {
+    return null;
+  }
+
+  const priorityNumber = Number(raw?.priority);
+  return {
+    id: String(raw?.id || createOverrideId()),
+    ticker,
+    side_bias: sanitizeSideBias(raw?.side_bias),
+    expiry: String(raw?.expiry ?? '').trim(),
+    thesis: String(raw?.thesis ?? '').trim(),
+    priority: Number.isFinite(priorityNumber) ? Math.round(priorityNumber) : Math.max(1, 100 - index),
+    pinned: Boolean(raw?.pinned),
+    lane: sanitizeOverrideLane(raw?.lane),
+  };
+}
+
+function sortOverrides(overrides: OperatorOverride[]) {
+  return [...overrides].sort((left, right) => {
+    if (left.lane !== right.lane) {
+      return left.lane === 'override' ? -1 : 1;
+    }
+    if (left.pinned !== right.pinned) {
+      return left.pinned ? -1 : 1;
+    }
+    if (left.priority !== right.priority) {
+      return right.priority - left.priority;
+    }
+    return left.ticker.localeCompare(right.ticker);
+  });
+}
+
+function buildLegacyOverrides(tickers: string[]) {
+  return tickers
+    .map((value, index) =>
+      normalizeOverride(
+        {
+          ticker: value,
+          side_bias: 'neutral',
+          expiry: '',
+          thesis: '',
+          priority: Math.max(1, 100 - index),
+          pinned: false,
+          lane: 'override',
+        },
+        index,
+      ),
+    )
+    .filter((override): override is OperatorOverride => Boolean(override));
+}
+
+async function readLegacyManualWatchlist() {
+  try {
+    const raw = await fs.readFile(legacyManualWatchlistPath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    const tickers = Array.isArray(parsed?.tickers) ? parsed.tickers : [];
+    return tickers
+      .map((value: string) => sanitizeTicker(String(value)))
+      .filter((value: string, index: number, arr: string[]) => value.length > 0 && arr.indexOf(value) === index);
+  } catch {
+    return [];
+  }
+}
+
+async function ensureOperatorOverridesFile() {
+  try {
+    await fs.access(operatorOverridesPath);
+    return;
+  } catch {
+    await fs.mkdir(path.dirname(operatorOverridesPath), { recursive: true });
+  }
+
+  const legacyTickers = await readLegacyManualWatchlist();
+  const overrides = buildLegacyOverrides(legacyTickers);
+  await fs.writeFile(operatorOverridesPath, JSON.stringify({ overrides }, null, 2));
+}
+
+async function loadOperatorOverrides() {
+  await ensureOperatorOverridesFile();
+  const raw = await fs.readFile(operatorOverridesPath, 'utf-8');
+  const parsed = JSON.parse(raw);
+  const overrides = Array.isArray(parsed?.overrides) ? parsed.overrides : [];
+
+  return sortOverrides(
+    overrides
+      .map((value: any, index: number) => normalizeOverride(value, index))
+      .filter((override): override is OperatorOverride => Boolean(override)),
+  );
+}
+
+async function saveOperatorOverrides(overrides: OperatorOverride[]) {
+  const cleaned = sortOverrides(
+    overrides
+      .map((value, index) => normalizeOverride(value, index))
+      .filter((override): override is OperatorOverride => Boolean(override)),
+  );
+
+  await ensureOperatorOverridesFile();
+  await fs.writeFile(operatorOverridesPath, JSON.stringify({ overrides: cleaned }, null, 2));
+  return cleaned;
+}
+
+function buildSystemQueue(candidates: any[]) {
+  return candidates.slice(0, SYSTEM_SUBSCRIBE_COUNT).map(
+    (candidate: any): SubscriptionQueueItem => ({
+      symbol: sanitizeTicker(String(candidate?.symbol || '')),
+      source: 'system',
+      pinned: false,
+      side_bias: 'neutral',
+      expiry: '',
+      thesis: candidate?.sector_name
+        ? `${candidate.sector_name} vol ${Number(candidate.volatility || 0).toFixed(4)} | RV ${Number(candidate.relative_volume || 0).toFixed(2)}x`
+        : '',
+      priority: 0,
+    }),
+  ).filter((item) => item.symbol.length > 0);
+}
+
+function splitOverrideQueues(overrides: OperatorOverride[]) {
+  return {
+    overrideQueue: overrides.filter((override) => override.lane === 'override'),
+    vixQueue: overrides.filter((override) => override.lane === 'vix'),
+  };
+}
+
+function buildSubscriptionQueue(systemQueue: SubscriptionQueueItem[], overrides: OperatorOverride[]) {
+  const queue: SubscriptionQueueItem[] = [];
+  const seen = new Set<string>();
+
+  for (const item of systemQueue) {
+    if (!item.symbol || seen.has(item.symbol)) {
+      continue;
+    }
+    seen.add(item.symbol);
+    queue.push(item);
+  }
+
+  for (const override of sortOverrides(overrides).filter((item) => item.pinned)) {
+    if (!override.ticker || seen.has(override.ticker)) {
+      continue;
+    }
+    seen.add(override.ticker);
+    queue.push({
+      symbol: override.ticker,
+      source: override.lane === 'vix' ? 'vix' : 'override',
+      pinned: override.pinned,
+      side_bias: override.side_bias,
+      expiry: override.expiry,
+      thesis: override.thesis,
+      priority: override.priority,
+    });
+  }
+
+  return queue;
+}
+
+async function runPythonScreener(settings: {
+  lookbackDays: number;
+  minRelativeVolume: number;
+  minMarketCap: number;
+  maxSymbols: number;
+  topN: number;
+  topSectors: number;
+}) {
+  const scriptPath = path.join(process.cwd(), 'athena_protocol', 'brain', 'sector_volatility_screener.py');
+  const pythonPath = process.env.PYTHON_PATH || 'python';
+  const args = [
+    scriptPath,
+    '--json',
+    '--lookback-days', String(settings.lookbackDays),
+    '--min-relative-volume', String(settings.minRelativeVolume),
+    '--min-market-cap', String(settings.minMarketCap),
+    '--max-symbols', String(settings.maxSymbols),
+    '--top-n', String(settings.topN),
+    '--top-sectors', String(settings.topSectors),
+  ];
+
+  const { stdout, stderr } = await execFileAsync(pythonPath, args, {
+    cwd: process.cwd(),
+    maxBuffer: 10 * 1024 * 1024,
+  });
+
+  if (stderr.trim()) {
+    console.warn('[screener stderr]', stderr.trim());
+  }
+
+  return JSON.parse(stdout.trim());
+}
 
 // WebSocket Logic for Live Trading
 wss.on('connection', (ws) => {
@@ -327,14 +571,159 @@ app.post('/api/backtest', async (req, res) => {
   }
 });
 
+app.get('/api/watchlist', async (_req, res) => {
+  try {
+    const overrides = await loadOperatorOverrides();
+    res.json({ tickers: overrides.map((override) => override.ticker) });
+  } catch (e: any) {
+    console.error('Watchlist load error:', e);
+    res.status(500).json({ error: e.message || 'Failed to load watchlist.' });
+  }
+});
+
+app.put('/api/watchlist', async (req, res) => {
+  try {
+    const rawTickers = Array.isArray(req.body?.tickers) ? req.body.tickers : [];
+    const overrides = await saveOperatorOverrides(
+      rawTickers.map((value, index) => ({
+        id: createOverrideId(),
+        ticker: String(value),
+        side_bias: 'neutral',
+        expiry: '',
+        thesis: '',
+        priority: Math.max(1, 100 - index),
+        pinned: false,
+        lane: 'override',
+      })),
+    );
+    res.json({ tickers: overrides.map((override) => override.ticker) });
+  } catch (e: any) {
+    console.error('Watchlist save error:', e);
+    res.status(500).json({ error: e.message || 'Failed to save watchlist.' });
+  }
+});
+
+app.get('/api/operator-overrides', async (_req, res) => {
+  try {
+    const overrides = await loadOperatorOverrides();
+    res.json({ overrides });
+  } catch (e: any) {
+    console.error('Operator override load error:', e);
+    res.status(500).json({ error: e.message || 'Failed to load operator overrides.' });
+  }
+});
+
+app.put('/api/operator-overrides', async (req, res) => {
+  try {
+    const rawOverrides = Array.isArray(req.body?.overrides) ? req.body.overrides : [];
+    const overrides = await saveOperatorOverrides(rawOverrides);
+    res.json({ overrides });
+  } catch (e: any) {
+    console.error('Operator override save error:', e);
+    res.status(500).json({ error: e.message || 'Failed to save operator overrides.' });
+  }
+});
+
+app.post('/api/control/end-all', async (_req, res) => {
+  try {
+    await fs.access(stopStackScriptPath);
+
+    const child = spawn('cmd.exe', ['/c', stopStackScriptPath], {
+      cwd: process.cwd(),
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+
+    res.json({
+      ok: true,
+      message: 'Shutdown signal sent. Athena windows should close in a few seconds.',
+    });
+  } catch (e: any) {
+    console.error('End-all control error:', e);
+    res.status(500).json({ error: e.message || 'Failed to end Athena processes.' });
+  }
+});
+
+app.post('/api/screener', async (req, res) => {
+  try {
+    const {
+      lookbackDays = 20,
+      minRelativeVolume = 1.5,
+      minMarketCap = 200_000_000,
+      maxSymbols = 250,
+      topN = 15,
+      topSectors = 3,
+    } = req.body ?? {};
+
+    const result = await runPythonScreener({
+      lookbackDays: Number(lookbackDays),
+      minRelativeVolume: Number(minRelativeVolume),
+      minMarketCap: Number(minMarketCap),
+      maxSymbols: Number(maxSymbols),
+      topN: Number(topN),
+      topSectors: Number(topSectors),
+    });
+
+    const operatorOverrides = await loadOperatorOverrides();
+    const systemQueue = buildSystemQueue(Array.isArray(result?.candidates) ? result.candidates : []);
+    const { overrideQueue, vixQueue } = splitOverrideQueues(operatorOverrides);
+    const subscriptionQueue = buildSubscriptionQueue(systemQueue, operatorOverrides);
+
+    res.json({
+      ...result,
+      operator_overrides: operatorOverrides,
+      system_queue: systemQueue,
+      override_queue: overrideQueue,
+      vix_queue: vixQueue,
+      subscription_queue: subscriptionQueue,
+    });
+  } catch (e: any) {
+    console.error('Screener error:', e);
+    res.status(500).json({ error: e.message || 'Failed to run screener.' });
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: {
+          port: HMR_PORT,
+          clientPort: HMR_PORT,
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
+
+  const onAddressInUse = (port: number) => {
+    console.error(
+      `Athena dashboard could not start because port ${port} is already in use. ` +
+      `Use the existing dashboard window, click the red stop button first, or start on another port with PORT=3001 npm run dev.`,
+    );
+  };
+
+  server.on('error', (error: any) => {
+    if (error?.code === 'EADDRINUSE') {
+      onAddressInUse(PORT);
+      process.exit(1);
+    }
+    console.error('HTTP server error:', error);
+    process.exit(1);
+  });
+
+  wss.on('error', (error: any) => {
+    if (error?.code === 'EADDRINUSE') {
+      onAddressInUse(PORT);
+      process.exit(1);
+    }
+    console.error('WebSocket server error:', error);
+    process.exit(1);
+  });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://localhost:${PORT}`);
