@@ -111,6 +111,26 @@ MAX_CONCURRENT     = 1       # cap on open positions (cash account: 1)
 RTH_ONLY           = False   # allow extended hours trading (8:15 PM - 9:15 AM ET)
 FLATTEN_HH         = 9       # force-close all positions at...
 FLATTEN_MM         = 13      # ...9:13 AM ET (before extended hours close at 9:15 AM)
+
+# ─── Time-of-day zones ────────────────────────────────────────────
+# 9:30-9:35  explosive open: enter fast, exit fast (1 tick)
+# 10:45-11:30  11am spike window: VIX spikes then has 3-4 contractions on the way
+#              back down — hold through them (5 ticks)
+# 11:30-14:00  midday: multiple contraction sequence, hold through band re-tests (4 ticks)
+# default      everything else: 3 ticks to confirm
+OPEN_EXPLOSIVE_END  = dtime(9,  35)
+ELEVEN_SPIKE_START  = dtime(10, 45)
+ELEVEN_SPIKE_END    = dtime(11, 30)
+MIDDAY_END          = dtime(14,  0)
+REVERT_TICKS_OPEN   = 1   # open explosion: fast reversal, exit quickly
+REVERT_TICKS_ELEVEN = 5   # 11am spike: hold through 3-4 contractions
+REVERT_TICKS_MIDDAY = 4   # midday: multiple band re-tests
+REVERT_TICKS_DEFAULT= 3   # all other sessions
+
+# ─── Peak-profit give-back guard ─────────────────────────────────
+# Once a trade peaks, don't let it give back more than this fraction
+# before exiting — prevents a winner turning into a loser on re-tests
+PEAK_GIVE_BACK_FRAC = 0.55   # exit if current pnl < peak * (1 - 0.55)
 # ─────────────────────────────────────────────────────────────────
 ENABLE_TRADING = True  # PAPER TRADING - enabled for live signals
                         #              fire correctly for at least one session.
@@ -232,8 +252,10 @@ class HypotheticalPosition:
     entry_time:     float       # epoch seconds
     entry_zscore:   float
     reason:         str
-    entry_premium:  float = 0.0 # What we paid (ask for calls/puts we buy)
-    exit_premium:   float = 0.0 # What we sold for (bid when we close)
+    entry_premium:   float = 0.0  # What we paid (ask for calls/puts we buy)
+    exit_premium:    float = 0.0  # What we sold for (bid when we close)
+    inside_box_ticks: int = 0    # consecutive ticks spent inside the exit zone
+    peak_pnl_vix:    float = 0.0 # highest direction P&L seen while in the trade
 
 
 class VixMeanRevertBrain:
@@ -502,6 +524,39 @@ class VixMeanRevertBrain:
         now = datetime.now(ET)
         return now.time() >= dtime(FLATTEN_HH, FLATTEN_MM)
 
+    def _exit_ticks_required(self, pos: 'HypotheticalPosition') -> int:
+        """How many consecutive inside-box ticks before we confirm the exit.
+
+        Rules:
+        - 0DTE: always exit on first tick (theta burns fast)
+        - High DTE (>5): add +1 to every zone (time value is cheap, let it work)
+        - Open explosion (9:30-9:35): 1 tick — moves are decisive
+        - 11am spike window (10:45-11:30): 5 ticks — hold through multiple contractions
+        - Midday (11:30-14:00): 4 ticks — contraction sequences common
+        - Default: 3 ticks
+        """
+        t = datetime.now(ET).time()
+        expiry_dt = datetime.strptime(pos.expiry, "%Y%m%d").date()
+        dte = (expiry_dt - datetime.now(ET).date()).days
+
+        if dte == 0:
+            return 1  # 0DTE: theta is everything, don't hold when it reverts
+
+        if t < OPEN_EXPLOSIVE_END:
+            base = REVERT_TICKS_OPEN
+        elif ELEVEN_SPIKE_START <= t < ELEVEN_SPIKE_END:
+            base = REVERT_TICKS_ELEVEN
+        elif t < MIDDAY_END:
+            base = REVERT_TICKS_MIDDAY
+        else:
+            base = REVERT_TICKS_DEFAULT
+
+        # High DTE: we can afford patience — add one extra confirmation tick
+        if dte > 5:
+            base += 1
+
+        return base
+
     def _close_hypo_position(self, pos: 'HypotheticalPosition', reason: str):
         """Mark a WATCH-MODE position as closed, archive it, log with real option P&L."""
         exit_vix = self.snap.vix_spot
@@ -632,14 +687,62 @@ class VixMeanRevertBrain:
                         self._close_hypo_position(pos, reason="EOD flatten (OTM dump)")
                 continue
 
-            # ── Exit logic: positions exit when VIX returns inside the box ──
+            # ── Exit logic ────────────────────────────────────────────────────
             for pos in list(self.hypo_positions):
-                # PUT exits when VIX drops back into the upper exit zone (mean revert)
-                if pos.side == "PUT" and self.snap.vix_spot <= self.snap.exit_zone_high:
-                    self._close_hypo_position(pos, reason="reverted to mean")
-                # CALL exits when VIX rises back into the lower exit zone
-                elif pos.side == "CALL" and self.snap.vix_spot >= self.snap.exit_zone_low:
-                    self._close_hypo_position(pos, reason="reverted to mean")
+                vix = self.snap.vix_spot
+
+                # Track direction P&L and peak
+                curr_pnl = (pos.entry_vix - vix) if pos.side == "PUT" else (vix - pos.entry_vix)
+                if curr_pnl > pos.peak_pnl_vix:
+                    pos.peak_pnl_vix = curr_pnl
+
+                # Stop-loss: premium fell too far from entry
+                entry_p = pos.entry_premium
+                if entry_p > 0:
+                    curr_p = self._estimate_option_premium(
+                        pos.side, pos.strike,
+                        max((datetime.strptime(pos.expiry, "%Y%m%d").date() - datetime.now(ET).date()).days, 0)
+                    )
+                    if (curr_p - entry_p) / entry_p < STOP_LOSS_PCT:
+                        self._close_hypo_position(pos, reason=f"stop-loss premium {curr_p:.2f} vs entry {entry_p:.2f}")
+                        continue
+
+                # Is VIX currently inside the exit zone?
+                in_zone = (
+                    (pos.side == "PUT"  and vix <= self.snap.exit_zone_high) or
+                    (pos.side == "CALL" and vix >= self.snap.exit_zone_low)
+                )
+
+                if in_zone:
+                    pos.inside_box_ticks += 1
+                else:
+                    # Band re-expanded back in our favour — reset counter and hold
+                    if pos.inside_box_ticks > 0:
+                        print(
+                            f"[HOLD {pos.side}] band re-expanded after {pos.inside_box_ticks} tick(s) "
+                            f"inside — resetting, waiting for confirmed reversion"
+                        )
+                    pos.inside_box_ticks = 0
+
+                # Peak give-back guard: if we had a real peak and gave too much back, take it
+                giving_back = (
+                    pos.peak_pnl_vix > 0.02 and
+                    curr_pnl < pos.peak_pnl_vix * (1.0 - PEAK_GIVE_BACK_FRAC)
+                )
+                if giving_back:
+                    self._close_hypo_position(
+                        pos,
+                        reason=f"peak give-back dVIX peak={pos.peak_pnl_vix:+.3f} now={curr_pnl:+.3f}"
+                    )
+                    continue
+
+                # Confirmed reversion: N consecutive ticks inside exit zone
+                required = self._exit_ticks_required(pos)
+                if pos.inside_box_ticks >= required:
+                    self._close_hypo_position(
+                        pos,
+                        reason=f"confirmed reversion ({pos.inside_box_ticks}/{required} ticks)"
+                    )
 
             # ── Entry logic: only on band breaks ──────────────────────
             if len(self.hypo_positions) >= MAX_CONCURRENT:
