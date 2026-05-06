@@ -6,3 +6,13 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Trade confirmations contain account numbers - never commit
+Trade_Confirmation/*.pdf
+Trade_Confirmation/*.png
+
+# Runtime data files
+vix_trades.json
+warroom.json
+__pycache__/
+*.pyc
