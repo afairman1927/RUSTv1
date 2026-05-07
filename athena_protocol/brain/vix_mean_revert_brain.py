@@ -589,22 +589,37 @@ class VixMeanRevertBrain:
             f"Direction dVIX={pnl_vix:+.2f} | held {held_min:.1f}m | reason: {reason}"
         )
 
+        # ET-aware ISO timestamps (microsecond precision) for backtest replay
+        entry_ts = datetime.fromtimestamp(pos.entry_time, ET).isoformat()
+        exit_ts = datetime.now(ET).isoformat()
         trade_record = {
-            "timestamp": datetime.now().isoformat(),
+            "entry_timestamp": entry_ts,           # when position was opened (ET)
+            "exit_timestamp": exit_ts,             # when position was closed (ET)
+            "timestamp": exit_ts,                  # back-compat alias for exit
             "side": pos.side, "strike": pos.strike, "expiry": pos.expiry,
             "entry_vix": pos.entry_vix, "exit_vix": exit_vix,
+            "entry_zscore": pos.entry_zscore,
             "entry_premium": pos.entry_premium, "exit_premium": exit_premium,
-            "premium_pnl": premium_pnl,  # REAL P&L
-            "pnl_vix": pnl_vix,  # Direction P&L for reference
+            "premium_pnl": premium_pnl,            # REAL P&L
+            "pnl_vix": pnl_vix,                    # Direction P&L for reference
             "held_min": held_min, "reason": reason,
+            "entry_reason": pos.reason,            # original entry trigger
         }
         self.completed_hypo.append(trade_record)
         self._log_trade_to_json(trade_record)
         self.hypo_positions.remove(pos)
 
     def _log_trade_to_json(self, trade_record):
-        """Append trade to JSON log file for later analysis."""
-        log_file = "vix_trades.json"
+        """Append trade to JSON log file for later analysis.
+
+        Pinned to repo root (../.. from brain/) so the log persists
+        in a known location regardless of where the brain is launched from.
+        """
+        log_file = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "..", "..", "vix_trades.json"
+        )
+        log_file = os.path.normpath(log_file)
         try:
             if os.path.exists(log_file):
                 with open(log_file, "r") as f:
@@ -615,7 +630,7 @@ class VixMeanRevertBrain:
             with open(log_file, "w") as f:
                 json.dump(trades, f, indent=2)
         except Exception as e:
-            print(f"[ERROR] Failed to log trade: {e}")
+            print(f"[ERROR] Failed to log trade ({log_file}): {e}")
 
     def _open_hypo_position(self, side: str, reason: str):
         """Record a WATCH-MODE 'WOULD ENTER' signal, including the strike we'd pick."""
@@ -676,12 +691,23 @@ class VixMeanRevertBrain:
                     if pnl_vix > 0:
                         print(f"[HOLD EXPIRY] {pos.side} is ITM (dVIX={pnl_vix:+.2f}) - letting expire")
                         self.hypo_positions.remove(pos)
-                        self.completed_hypo.append({
-                            "timestamp": datetime.now().isoformat(),
-                            "side": pos.side, "entry_vix": pos.entry_vix, "exit_vix": self.snap.vix_spot,
-                            "pnl_vix": pnl_vix, "held_min": (time.time() - pos.entry_time) / 60.0,
+                        entry_ts = datetime.fromtimestamp(pos.entry_time, ET).isoformat()
+                        exit_ts = datetime.now(ET).isoformat()
+                        held_to_expiry_record = {
+                            "entry_timestamp": entry_ts,
+                            "exit_timestamp": exit_ts,
+                            "timestamp": exit_ts,
+                            "side": pos.side, "strike": pos.strike, "expiry": pos.expiry,
+                            "entry_vix": pos.entry_vix, "exit_vix": self.snap.vix_spot,
+                            "entry_zscore": pos.entry_zscore,
+                            "entry_premium": pos.entry_premium,
+                            "pnl_vix": pnl_vix,
+                            "held_min": (time.time() - pos.entry_time) / 60.0,
                             "reason": "held to expiration (ITM)",
-                        })
+                            "entry_reason": pos.reason,
+                        }
+                        self.completed_hypo.append(held_to_expiry_record)
+                        self._log_trade_to_json(held_to_expiry_record)
                     else:
                         # OTM or breakeven - close it to stop bleeding
                         self._close_hypo_position(pos, reason="EOD flatten (OTM dump)")
