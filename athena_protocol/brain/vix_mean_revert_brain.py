@@ -54,6 +54,9 @@ from datetime import datetime, date, time as dtime
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from regime_classifier import RegimeClassifier, RegimeState
+from microstructure_engine import LiveIBKRHandler, MicrostructureParams, StrategyBrain
+
 ET = ZoneInfo("America/New_York")
 
 _loop = asyncio.new_event_loop()
@@ -85,7 +88,7 @@ IB_HOST      = os.getenv("IB_HOST", "127.0.0.1")
 IB_PORT      = int(os.getenv("IB_PORT", "4002"))
 # Distinct client_id from the legacy sector brain (which used 126).
 # IB Gateway accepts up to 32 concurrent clients on one port.
-IB_CLIENT_ID = int(os.getenv("VIX_BRAIN_CLIENT_ID", "127"))
+IB_CLIENT_ID = int(os.getenv("VIX_BRAIN_CLIENT_ID", "128"))
 
 # ── UDP Signal Bus (compatible with existing executor) ────────────
 UDP_IP        = os.getenv("ATHENA_UDP_IP", "127.0.0.1")
@@ -100,7 +103,7 @@ SIGNAL_LOOP_SEC  = 5     # entry/exit decision cadence
 # STRATEGY RULES - Range-Box (Bollinger fade) on VIX
 # ─────────────────────────────────────────────────────────────────
 BB_PERIOD          = 20      # rolling samples for Bollinger mean+stdev
-BB_STD_MULTIPLIER  = 2.0     # band width: mean - (BB_STD x std)
+BB_STD_MULTIPLIER  = 1.5     # band width: mean � (BB_STD x std) � grid search optimized 2026-05-18
 EXIT_BAND_TOL      = 1.0     # exit when VIX is within this many std of the mean
                              # (i.e. exit at mean - 1std - "back inside the box")
 STRIKE_OFFSET      = 0       # 0=ATM (rounded to VX-front); +N=N strikes OTM
@@ -131,9 +134,28 @@ REVERT_TICKS_DEFAULT= 3   # all other sessions
 # Once a trade peaks, don't let it give back more than this fraction
 # before exiting — prevents a winner turning into a loser on re-tests
 PEAK_GIVE_BACK_FRAC = 0.55   # exit if current pnl < peak * (1 - 0.55)
+
+# ─── Trend filter (wait-and-watch in trending conditions) ────────
+# When VIX is trending (slope over recent buffer), delay entry by TREND_WATCH_MIN
+# to avoid fading a strong directional move. Only enter when slope flattens.
+TREND_SLOPE_LOOKBACK = 10   # samples for slope calculation (~5 min @ 30s refresh)
+TREND_SLOPE_THRESHOLD = 0.03  # VIX points per sample; above this = trending
+TREND_WATCH_MIN = 15        # minutes to sit and watch before entering in a trend
 # ─────────────────────────────────────────────────────────────────
+MAX_SPREAD_PCT  = 0.30  # skip option if bid/ask spread > 30% of ask (illiquid)
 ENABLE_TRADING = True  # PAPER TRADING - enabled for live signals
                         #              fire correctly for at least one session.
+
+# ─── Flatten times — three distinct windows ───────────────────────
+# Morning ETH  (4:10am → 9:13am)  : flatten before 9:15am ETH close
+FLATTEN_HH         = 9    # 9:13 AM — morning ETH hard stop
+FLATTEN_MM         = 13
+# RTH          (9:30am → 3:55pm)  : flatten before 4:00pm RTH close
+RTH_FLATTEN_HH     = 15   # 3:55 PM — RTH hard stop
+RTH_FLATTEN_MM     = 55
+# Afternoon ETH (4:00pm → 8:00pm) : flatten at end of evening session
+AFT_ETH_FLATTEN_HH = 20   # 8:00 PM — evening ETH hard stop
+AFT_ETH_FLATTEN_MM = 0
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Black-Scholes Option Pricing (for tracking real premiums, not direction)
@@ -169,6 +191,10 @@ class VolSnapshot:
     # Rolling buffer for mean-reversion signal computation.
     vix_buffer: deque = field(default_factory=lambda: deque(maxlen=VIX_BUFFER_LEN))
 
+    # Regime-aware BB multiplier — updated on every refresh() by the brain.
+    # Starts at the static default; the RegimeClassifier may widen it.
+    bb_std_multiplier: float = BB_STD_MULTIPLIER
+
     @property
     def vix_mean(self) -> float:
         return statistics.mean(self.vix_buffer) if len(self.vix_buffer) >= 5 else 0.0
@@ -194,17 +220,17 @@ class VolSnapshot:
     # ── Bollinger range-box (the "box method") ───────────────────────
     @property
     def bb_upper(self) -> float:
-        """Upper Bollinger band. Touches/breaks here -> fade with PUTS."""
+        """Upper Bollinger band — uses regime-aware multiplier. Touches/breaks here -> fade with PUTS."""
         if self.vix_stdev <= 0:
             return 0.0
-        return self.vix_mean + BB_STD_MULTIPLIER * self.vix_stdev
+        return self.vix_mean + self.bb_std_multiplier * self.vix_stdev
 
     @property
     def bb_lower(self) -> float:
-        """Lower Bollinger band. Touches/breaks here -> fade with CALLS."""
+        """Lower Bollinger band — uses regime-aware multiplier. Touches/breaks here -> fade with CALLS."""
         if self.vix_stdev <= 0:
             return 0.0
-        return max(0.0, self.vix_mean - BB_STD_MULTIPLIER * self.vix_stdev)
+        return max(0.0, self.vix_mean - self.bb_std_multiplier * self.vix_stdev)
 
     @property
     def box_state(self) -> str:
@@ -240,6 +266,25 @@ class VolSnapshot:
         """Inside-the-box exit floor for an open CALL position."""
         return self.vix_mean - EXIT_BAND_TOL * self.vix_stdev
 
+    @property
+    def vix_slope(self) -> float:
+        """Slope of VIX over recent samples (points per sample).
+        Positive = VIX rising, negative = VIX falling, near-zero = choppy/flat."""
+        n = min(TREND_SLOPE_LOOKBACK, len(self.vix_buffer))
+        if n < 3:
+            return 0.0
+        recent = list(self.vix_buffer)[-n:]
+        x_mean = (n - 1) / 2.0
+        y_mean = sum(recent) / n
+        num = sum((i - x_mean) * (recent[i] - y_mean) for i in range(n))
+        den = sum((i - x_mean) ** 2 for i in range(n))
+        return num / den if den > 0 else 0.0
+
+    @property
+    def is_trending(self) -> bool:
+        """Is VIX in a strong directional trend?"""
+        return abs(self.vix_slope) > TREND_SLOPE_THRESHOLD
+
 
 @dataclass
 class HypotheticalPosition:
@@ -274,6 +319,15 @@ class VixMeanRevertBrain:
         self.vix_strikes: list = []               # available strikes for that expiry
         self.hypo_positions: list = []            # WATCH-MODE fake positions
         self.completed_hypo: list = []            # for end-of-session tally
+        self.trend_watch_start: float = 0.0       # epoch when trend watch began
+        # Regime classifier
+        self.regime_classifier = RegimeClassifier()
+        self.current_regime: RegimeState = RegimeState.RISK_ON
+
+        # Microstructure engine (live mode — BBO + tape from SPY ticker)
+        # Disabled by default; flip ms_params.enabled=True after calibration.
+        self.ms_handler = LiveIBKRHandler(lookback_sec=60)
+        self.ms_params  = MicrostructureParams(enabled=False)
 
     # ── Connection / subscription ────────────────────────────────────
     async def connect(self):
@@ -380,28 +434,63 @@ class VixMeanRevertBrain:
             f"{len(self.vix_strikes)} strikes from {self.vix_strikes[0]:.1f} to {self.vix_strikes[-1]:.1f}"
         )
 
-    def _estimate_option_premium(self, side: str, strike: float, dte: int) -> float:
-        """Estimate option premium using Black-Scholes.
+    def _estimate_option_premium(
+        self,
+        side: str,
+        strike: float,
+        dte: int,
+        live_bid: float = 0.0,
+        live_ask: float = 0.0,
+    ) -> tuple:
+        """Estimate option premium, preferring live bid/ask over Black-Scholes.
+
+        For entries we pay the ASK (we are the buyer, always filled at ask).
+        For exits we receive the BID (we are the seller, always filled at bid).
+        Black-Scholes is used as a fallback when live quotes are unavailable
+        (pre-market, illiquid strikes, or no market data subscription).
 
         Args:
-            side: "PUT" or "CALL"
-            strike: strike price
-            dte: days to expiration
+            side:     "PUT" or "CALL"
+            strike:   strike price
+            dte:      days to expiration
+            live_bid: live bid from IB ticker (0 = unavailable)
+            live_ask: live ask from IB ticker (0 = unavailable)
 
-        Returns: estimated option premium in VIX points
+        Returns:
+            (entry_cost, exit_estimate, spread, source)
+            - entry_cost    : price we'd pay to enter (ask when live, B-S otherwise)
+            - exit_estimate : price we'd receive to exit (bid when live, B-S otherwise)
+            - spread        : bid/ask spread (0 when using B-S fallback)
+            - source        : "LIVE" or "BS_FALLBACK"
         """
-        S = self.snap.vix_spot
+        # Use live quotes when both are valid and spread is reasonable
+        has_live = (
+            live_bid > 0.01
+            and live_ask > 0.01
+            and live_ask >= live_bid
+            and (live_ask - live_bid) / live_ask < MAX_SPREAD_PCT
+        )
+
+        if has_live:
+            spread = live_ask - live_bid
+            midpoint = (live_bid + live_ask) / 2.0
+            return live_ask, live_bid, spread, "LIVE"
+
+        # Black-Scholes fallback
+        S = self.snap.vx_front if self.snap.vx_front > 0 else self.snap.vix_spot
         K = strike
-        T = dte / 365.0  # time to expiration in years
-        r = 0.04  # risk-free rate (approximate)
-        sigma = self.snap.vvix / 100.0 if self.snap.vvix > 0 else 0.6  # VIX of VIX as vol proxy
+        T = max(dte, 0) / 365.0
+        r = 0.04
+        sigma = self.snap.vvix / 100.0 if self.snap.vvix > 0 else 0.60
 
         if side == "CALL":
-            premium = black_scholes_call(S, K, T, r, sigma)
+            bs_val = black_scholes_call(S, K, T, r, sigma)
         else:
-            premium = black_scholes_put(S, K, T, r, sigma)
+            bs_val = black_scholes_put(S, K, T, r, sigma)
 
-        return premium
+        # B-S gives fair value; assume ~10% synthetic spread for cost estimate
+        spread_est = bs_val * 0.10
+        return bs_val + spread_est * 0.5, bs_val - spread_est * 0.5, spread_est, "BS_FALLBACK"
 
     def pick_atm_strike(self, side: str) -> Optional[float]:
         """Choose the ATM strike for the trade direction, with STRIKE_OFFSET applied.
@@ -454,6 +543,26 @@ class VixMeanRevertBrain:
 
         self.snap.last_update = time.time()
 
+        # ── Feed SPY BBO snapshot to the live microstructure handler ──────────
+        if self.spy_ticker is not None:
+            spy_bid  = getattr(self.spy_ticker, "bid",  0) or 0
+            spy_ask  = getattr(self.spy_ticker, "ask",  0) or 0
+            spy_last = getattr(self.spy_ticker, "last", 0) or 0
+            self.ms_handler.feed_observation(spy_last, spy_bid, spy_ask)
+
+        # ── Regime classification — updates BB multiplier dynamically ─────────
+        # Only classify once the buffer is warm enough for a meaningful mean.
+        if len(self.snap.vix_buffer) >= 5:
+            regime, multiplier = self.regime_classifier.classify(self.snap)
+            if regime != self.current_regime:
+                print(
+                    f"[REGIME] {self.current_regime.value} → {regime.value}  "
+                    f"BB_STD={multiplier:.1f}  "
+                    f"[{self.regime_classifier.describe(regime)}]"
+                )
+                self.current_regime = regime
+            self.snap.bb_std_multiplier = multiplier
+
     # ── Display ───────────────────────────────────────────────────────
     def print_status(self):
         s = self.snap
@@ -471,16 +580,25 @@ class VixMeanRevertBrain:
         }.get(state, state)
         now_et = datetime.now(ET).strftime("%H:%M:%S ET")
 
+        regime_label = self.regime_classifier.describe(self.current_regime)
         print(f"\n{'='*78}")
         print(f"  VIX Range-Box Mean Reversion -- {now_et}")
+        print(f"  Regime:      {self.current_regime.value:<16}  [{regime_label}]")
+        print(f"  BB_STD:      {s.bb_std_multiplier:.1f}σ  (dynamic — regime-adjusted)")
         print(f"  VIX spot:    {s.vix_spot:7.2f}   z={z:+.2f}")
-        print(f"  Box upper:   {s.bb_upper:7.2f}   ({BB_STD_MULTIPLIER} std above mean)")
+        print(f"  Box upper:   {s.bb_upper:7.2f}   ({s.bb_std_multiplier:.1f}σ above mean)")
         print(f"  Box mean:    {s.vix_mean:7.2f}   (rolling {BB_PERIOD}-sample)")
-        print(f"  Box lower:   {s.bb_lower:7.2f}   ({BB_STD_MULTIPLIER} std below mean)")
+        print(f"  Box lower:   {s.bb_lower:7.2f}   ({s.bb_std_multiplier:.1f}σ below mean)")
         print(f"  State:       [{state_tag}]")
         print(f"  VVIX:        {s.vvix:7.2f}")
         print(f"  VX front:    {s.vx_front:7.2f}   contango={c:+.2f} [{c_tag}]")
         print(f"  SPY (ctx):   {s.spy:7.2f}")
+        slope = s.vix_slope
+        slope_tag = "TRENDING UP" if slope > TREND_SLOPE_THRESHOLD else "TRENDING DOWN" if slope < -TREND_SLOPE_THRESHOLD else "flat/choppy"
+        print(f"  Slope:       {slope:+.4f}   [{slope_tag}]")
+        if self.trend_watch_start > 0:
+            waited = (time.time() - self.trend_watch_start) / 60.0
+            print(f"  Trend watch: {waited:.1f}m / {TREND_WATCH_MIN}m (delaying entry)")
         print(f"  Buffer:      {len(s.vix_buffer)}/{VIX_BUFFER_LEN} samples")
         print(f"  Target exp:  {self.target_expiry or 'unresolved'}")
         if self.hypo_positions:
@@ -521,8 +639,30 @@ class VixMeanRevertBrain:
         return dtime(9, 30) <= now.time() < dtime(16, 0)
 
     def _past_flatten_time(self) -> bool:
+        """True when it's time to stop new entries and start closing open positions.
+
+        Three distinct flatten windows — brain runs 4:10am straight through evening ETH:
+
+          Morning ETH  (before 9:30)  → flatten at 9:13am before 9:15am ETH close.
+          RTH          (9:30 - 16:00) → flatten at 3:55pm before 4:00pm close.
+          Afternoon ETH (after 16:00) → flatten at 8:00pm to end the evening session.
+
+        The 9:13–9:30 gap is intentional: clear morning ETH positions, then let
+        the buffer warm up before RTH entries begin at 9:30am.
+        """
         now = datetime.now(ET)
-        return now.time() >= dtime(FLATTEN_HH, FLATTEN_MM)
+        t   = now.time()
+
+        # Morning ETH: flatten at 9:13am
+        if t < dtime(9, 30):
+            return t >= dtime(FLATTEN_HH, FLATTEN_MM)
+
+        # RTH: flatten at 3:55pm
+        if self._is_rth():
+            return t >= dtime(RTH_FLATTEN_HH, RTH_FLATTEN_MM)
+
+        # Afternoon / Evening ETH: flatten at 8:00pm
+        return t >= dtime(AFT_ETH_FLATTEN_HH, AFT_ETH_FLATTEN_MM)
 
     def _exit_ticks_required(self, pos: 'HypotheticalPosition') -> int:
         """How many consecutive inside-box ticks before we confirm the exit.
@@ -566,8 +706,12 @@ class VixMeanRevertBrain:
         today = datetime.now(ET).date()
         dte = max((expiry_dt - today).days, 0)
 
-        # Estimate exit premium (what we'd receive)
-        exit_premium = self._estimate_option_premium(pos.side, pos.strike, dte)
+        # Spread-aware exit: we receive the BID (not mid, not ask)
+        # live_bid/ask unavailable at close time → B-S fallback gives conservative estimate
+        _entry_cost, exit_bid_est, exit_spread, exit_source = self._estimate_option_premium(
+            pos.side, pos.strike, dte
+        )
+        exit_premium = exit_bid_est   # we sell at the bid
         pos.exit_premium = exit_premium
 
         # Real option P&L = what we sold it for - what we paid for it
@@ -589,22 +733,45 @@ class VixMeanRevertBrain:
             f"Direction dVIX={pnl_vix:+.2f} | held {held_min:.1f}m | reason: {reason}"
         )
 
+        # ET-aware ISO timestamps (microsecond precision) for backtest replay
+        entry_ts = datetime.fromtimestamp(pos.entry_time, ET).isoformat()
+        exit_ts = datetime.now(ET).isoformat()
+        # Determine session at entry time (RTH vs ETH) for post-session slicing
+        entry_dt = datetime.fromtimestamp(pos.entry_time, ET)
+        entry_session = "RTH" if (
+            dtime(9, 30) <= entry_dt.time() < dtime(16, 0) and entry_dt.weekday() < 5
+        ) else "ETH"
+
         trade_record = {
-            "timestamp": datetime.now().isoformat(),
+            "entry_timestamp": entry_ts,           # when position was opened (ET)
+            "exit_timestamp": exit_ts,             # when position was closed (ET)
+            "timestamp": exit_ts,                  # back-compat alias for exit
+            "session": entry_session,              # "RTH" or "ETH" at entry time
             "side": pos.side, "strike": pos.strike, "expiry": pos.expiry,
             "entry_vix": pos.entry_vix, "exit_vix": exit_vix,
+            "entry_zscore": pos.entry_zscore,
             "entry_premium": pos.entry_premium, "exit_premium": exit_premium,
-            "premium_pnl": premium_pnl,  # REAL P&L
-            "pnl_vix": pnl_vix,  # Direction P&L for reference
+            "exit_spread_est": exit_spread,        # spread cost at exit (B-S estimate)
+            "premium_pnl": premium_pnl,            # REAL P&L (exit bid - entry ask)
+            "pnl_vix": pnl_vix,                    # Direction P&L for reference
             "held_min": held_min, "reason": reason,
+            "entry_reason": pos.reason,            # original entry trigger
         }
         self.completed_hypo.append(trade_record)
         self._log_trade_to_json(trade_record)
         self.hypo_positions.remove(pos)
 
     def _log_trade_to_json(self, trade_record):
-        """Append trade to JSON log file for later analysis."""
-        log_file = "vix_trades.json"
+        """Append trade to JSON log file for later analysis.
+
+        Pinned to repo root (../.. from brain/) so the log persists
+        in a known location regardless of where the brain is launched from.
+        """
+        log_file = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "..", "..", "vix_trades.json"
+        )
+        log_file = os.path.normpath(log_file)
         try:
             if os.path.exists(log_file):
                 with open(log_file, "r") as f:
@@ -615,10 +782,21 @@ class VixMeanRevertBrain:
             with open(log_file, "w") as f:
                 json.dump(trades, f, indent=2)
         except Exception as e:
-            print(f"[ERROR] Failed to log trade: {e}")
+            print(f"[ERROR] Failed to log trade ({log_file}): {e}")
 
-    def _open_hypo_position(self, side: str, reason: str):
-        """Record a WATCH-MODE 'WOULD ENTER' signal, including the strike we'd pick."""
+    def _session_tag(self) -> str:
+        """Returns 'RTH' during regular trading hours, 'ETH' during extended."""
+        return "RTH" if self._is_rth() else "ETH"
+
+    def _open_hypo_position(
+        self, side: str, reason: str,
+        live_bid: float = 0.0, live_ask: float = 0.0
+    ):
+        """Record a WATCH-MODE 'WOULD ENTER' signal, including the strike we'd pick.
+
+        live_bid / live_ask: pass from a pre-cached option ticker when available.
+        Falls back to Black-Scholes when quotes are unavailable (0 = unavailable).
+        """
         if not self.target_expiry:
             print(f"[BRAIN] Cannot fire {side} - target expiry not yet resolved.")
             return
@@ -627,14 +805,28 @@ class VixMeanRevertBrain:
             print(f"[BRAIN] Cannot fire {side} - no strikes loaded or VX-front unavailable.")
             return
 
+        # ── Microstructure gate (live L2/tape) ────────────────────────────────
+        # Bypassed when VVIX is in crisis territory — proxy signals invert.
+        if self.ms_params.enabled and self.snap.vvix <= self.ms_params.crisis_vvix_threshold:
+            fv = self.ms_handler.compute_features()
+            ms_ok, ms_reason = StrategyBrain.check_entry(fv, side, self.ms_params)
+            if not ms_ok:
+                print(f"[MICRO] {side} blocked: {ms_reason}")
+                return
+        elif self.ms_params.enabled:
+            print(f"[MICRO] crisis bypass (VVIX={self.snap.vvix:.1f} > {self.ms_params.crisis_vvix_threshold})")
+
         # Calculate DTE from expiry date
         expiry_dt = datetime.strptime(self.target_expiry, "%Y%m%d").date()
         today = datetime.now(ET).date()
         dte = (expiry_dt - today).days
 
-        # Estimate entry premium (what we'd pay)
-        entry_premium = self._estimate_option_premium(side, strike, dte)
+        # Spread-aware premium: prefer live ask (what we pay), fall back to B-S
+        entry_cost, exit_est, spread, source = self._estimate_option_premium(
+            side, strike, dte, live_bid, live_ask
+        )
 
+        session = self._session_tag()
         pos = HypotheticalPosition(
             side=side,
             expiry=self.target_expiry,
@@ -643,13 +835,15 @@ class VixMeanRevertBrain:
             entry_time=time.time(),
             entry_zscore=self.snap.vix_zscore,
             reason=reason,
-            entry_premium=entry_premium,
+            entry_premium=entry_cost,   # what we'd actually pay (ask price)
         )
         self.hypo_positions.append(pos)
         self.last_signal_time = time.time()
+        spread_info = f"bid={live_bid:.2f} ask={live_ask:.2f} spread={spread:.2f}" if source == "LIVE" else f"B-S={entry_cost:.2f} spread~{spread:.2f}"
         print(
             f"[WOULD ENTER {side}] VIX {self.snap.vix_spot:.2f} (z{self.snap.vix_zscore:+.2f}) | "
-            f"strike {strike:.1f} expiry {self.target_expiry} | reason: {reason}"
+            f"strike {strike:.1f} expiry {self.target_expiry} | {session} | "
+            f"{spread_info} [{source}] | reason: {reason}"
         )
 
     async def signal_loop(self):
@@ -668,23 +862,33 @@ class VixMeanRevertBrain:
             now = time.time()
             state = self.snap.box_state
 
-            # ── EOD flatten ───────────────────────────────────────────
-            if self._past_flatten_time() and self.hypo_positions:
-                for pos in list(self.hypo_positions):
-                    # Check if position is ITM (profitable) - if so, hold for expiration
-                    pnl_vix = (pos.entry_vix - self.snap.vix_spot) if pos.side == "PUT" else (self.snap.vix_spot - pos.entry_vix)
-                    if pnl_vix > 0:
-                        print(f"[HOLD EXPIRY] {pos.side} is ITM (dVIX={pnl_vix:+.2f}) - letting expire")
-                        self.hypo_positions.remove(pos)
-                        self.completed_hypo.append({
-                            "timestamp": datetime.now().isoformat(),
-                            "side": pos.side, "entry_vix": pos.entry_vix, "exit_vix": self.snap.vix_spot,
-                            "pnl_vix": pnl_vix, "held_min": (time.time() - pos.entry_time) / 60.0,
-                            "reason": "held to expiration (ITM)",
-                        })
-                    else:
-                        # OTM or breakeven - close it to stop bleeding
-                        self._close_hypo_position(pos, reason="EOD flatten (OTM dump)")
+            # ── EOD flatten — also blocks new entries after flatten time ──
+            if self._past_flatten_time():
+                if self.hypo_positions:
+                    for pos in list(self.hypo_positions):
+                        pnl_vix = (pos.entry_vix - self.snap.vix_spot) if pos.side == "PUT" else (self.snap.vix_spot - pos.entry_vix)
+                        if pnl_vix > 0:
+                            print(f"[HOLD EXPIRY] {pos.side} is ITM (dVIX={pnl_vix:+.2f}) - letting expire")
+                            self.hypo_positions.remove(pos)
+                            entry_ts = datetime.fromtimestamp(pos.entry_time, ET).isoformat()
+                            exit_ts = datetime.now(ET).isoformat()
+                            held_to_expiry_record = {
+                                "entry_timestamp": entry_ts,
+                                "exit_timestamp": exit_ts,
+                                "timestamp": exit_ts,
+                                "side": pos.side, "strike": pos.strike, "expiry": pos.expiry,
+                                "entry_vix": pos.entry_vix, "exit_vix": self.snap.vix_spot,
+                                "entry_zscore": pos.entry_zscore,
+                                "entry_premium": pos.entry_premium,
+                                "pnl_vix": pnl_vix,
+                                "held_min": (time.time() - pos.entry_time) / 60.0,
+                                "reason": "held to expiration (ITM)",
+                                "entry_reason": pos.reason,
+                            }
+                            self.completed_hypo.append(held_to_expiry_record)
+                            self._log_trade_to_json(held_to_expiry_record)
+                        else:
+                            self._close_hypo_position(pos, reason="EOD flatten (OTM dump)")
                 continue
 
             # ── Exit logic ────────────────────────────────────────────────────
@@ -699,7 +903,7 @@ class VixMeanRevertBrain:
                 # Stop-loss: premium fell too far from entry
                 entry_p = pos.entry_premium
                 if entry_p > 0:
-                    curr_p = self._estimate_option_premium(
+                    _ec, curr_p, _sp, _src = self._estimate_option_premium(
                         pos.side, pos.strike,
                         max((datetime.strptime(pos.expiry, "%Y%m%d").date() - datetime.now(ET).date()).days, 0)
                     )
@@ -724,6 +928,7 @@ class VixMeanRevertBrain:
                         )
                     pos.inside_box_ticks = 0
 
+
                 # Peak give-back guard: if we had a real peak and gave too much back, take it
                 giving_back = (
                     pos.peak_pnl_vix > 0.02 and
@@ -732,7 +937,7 @@ class VixMeanRevertBrain:
                 if giving_back:
                     self._close_hypo_position(
                         pos,
-                        reason=f"peak give-back dVIX peak={pos.peak_pnl_vix:+.3f} now={curr_pnl:+.3f}"
+                        reason="peak give-back dVIX peak={:.3f} now={:.3f}".format(pos.peak_pnl_vix, curr_pnl)
                     )
                     continue
 
@@ -741,34 +946,44 @@ class VixMeanRevertBrain:
                 if pos.inside_box_ticks >= required:
                     self._close_hypo_position(
                         pos,
-                        reason=f"confirmed reversion ({pos.inside_box_ticks}/{required} ticks)"
+                        reason="confirmed reversion ({}/{} ticks)".format(pos.inside_box_ticks, required)
                     )
 
-            # ── Entry logic: only on band breaks ──────────────────────
+            # ── Entry logic: only on band breaks ──────────────────────────
             if len(self.hypo_positions) >= MAX_CONCURRENT:
                 continue
             if now - self.last_signal_time < COOLDOWN_SEC:
                 continue
 
+            # Trend filter: wait TREND_WATCH_MIN before entering a trending move
+            if self.snap.is_trending and state in ('above_upper', 'below_lower'):
+                if self.trend_watch_start == 0:
+                    self.trend_watch_start = now
+                    slope_dir = "UP" if self.snap.vix_slope > 0 else "DOWN"
+                    print("[TREND WATCH] VIX trending {} (slope={:+.4f}), waiting {}m before entering".format(
+                        slope_dir, self.snap.vix_slope, TREND_WATCH_MIN))
+                waited_min = (now - self.trend_watch_start) / 60.0
+                if waited_min < TREND_WATCH_MIN:
+                    continue
+                print("[TREND WATCH] {:.1f}m elapsed — entering despite trend".format(waited_min))
+            else:
+                if self.trend_watch_start > 0:
+                    print("[TREND WATCH] slope flattened, clearing watch timer")
+                self.trend_watch_start = 0
+
             if state == 'above_upper':
                 self._open_hypo_position(
                     "PUT",
-                    reason=f"VIX {self.snap.vix_spot:.2f} > upper band {self.snap.bb_upper:.2f}",
+                    reason="VIX {:.2f} > upper band {:.2f}".format(self.snap.vix_spot, self.snap.bb_upper),
                 )
             elif state == 'below_lower':
                 self._open_hypo_position(
                     "CALL",
-                    reason=f"VIX {self.snap.vix_spot:.2f} < lower band {self.snap.bb_lower:.2f}",
+                    reason="VIX {:.2f} < lower band {:.2f}".format(self.snap.vix_spot, self.snap.bb_lower),
                 )
 
-            # Real-trading branch (gated). Reuses the strike/expiry resolution above
-            # via the WATCH-MODE entry - when ENABLE_TRADING flips, replace
-            # _open_hypo_position with a real order-placement call.
             if ENABLE_TRADING and self.hypo_positions:
-                # TODO: order placement - qualify VIX option contract for
-                # (target_expiry, strike, right=PUT/CALL), build limit-price
-                # from snapshot bid/ask, fire UDP signal to executor.
-                pass
+                pass  # TODO: real order placement
 
     async def status_loop(self):
         while True:
@@ -777,11 +992,17 @@ class VixMeanRevertBrain:
             self.print_status()
 
     async def run(self):
-        print(f"\n{'='*72}")
-        print( "  ATHENA VIX MEAN REVERSION BRAIN")
-        print( "  Strategy: mean reversion on VIX index options")
-        print(f"  Trading: {'ENABLED' if ENABLE_TRADING else 'DISABLED (watch mode)'}")
-        print(f"{'='*72}\n")
+        print("\n" + "="*72)
+        print("  ATHENA VIX MEAN REVERSION BRAIN")
+        print("  Strategy: Bollinger fade on VIX index options")
+        print("  Regime classifier : ACTIVE (dynamic BB_STD)")
+        print("  Spread-aware entry: ACTIVE (ask=entry  bid=exit)")
+        print("  Session tagging   : ACTIVE (RTH / ETH per trade)")
+        print("  Trading           : {}".format("ENABLED" if ENABLE_TRADING else "DISABLED (watch mode)"))
+        print("  Flatten windows   : ETH {}:{:02d}  RTH {}:{:02d}  AFT-ETH {}:{:02d}".format(
+            FLATTEN_HH, FLATTEN_MM, RTH_FLATTEN_HH, RTH_FLATTEN_MM,
+            AFT_ETH_FLATTEN_HH, AFT_ETH_FLATTEN_MM))
+        print("="*72 + "\n")
 
         await self.connect()
         await self.subscribe()
