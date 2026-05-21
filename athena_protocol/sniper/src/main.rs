@@ -1,39 +1,148 @@
-use tokio::net::UdpSocket;
+﻿use std::env;
 use std::io;
+use std::sync::Arc;
+use tokio::net::UdpSocket;
 
+use ibapi::Client;
+use ibapi::contracts::{Contract, SecurityType};
+use ibapi::orders::{order_builder, Action};
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+// Must match UDP_PORT in live_ibkr_engine.py / live_ib_engine.py
+const UDP_PORT: u16 = 25005;
+const DEFAULT_QTY: f64 = 1.0;
+
+// ─── Broker Mode ──────────────────────────────────────────────────────────────
+#[derive(Clone, Debug, PartialEq)]
+enum BrokerMode {
+    Ibkr,
+    Public,
+}
+
+// ─── Entry Point ──────────────────────────────────────────────────────────────
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    // Bind the UDP socket to localhost on port 5005
-    let sock = UdpSocket::bind("127.0.0.1:5005").await?;
-    println!("🎯 Athena Sniper listening on {}", sock.local_addr()?);
+    let _ = dotenvy::dotenv();
 
-    let mut buf = [0; 1024];
+    let broker_str = env::var("BROKER").unwrap_or_else(|_| "IBKR".to_string());
+    let mode = match broker_str.trim().to_uppercase().as_str() {
+        "PUBLIC" => BrokerMode::Public,
+        _        => BrokerMode::Ibkr,
+    };
+
+    println!("╔══════════════════════════════════════════╗");
+    println!("║     ATHENA SNIPER  —  EXECUTION ENGINE   ║");
+    println!("╚══════════════════════════════════════════╝");
+    println!("  Broker Mode : {:?}", mode);
+    println!("  UDP Port    : {}", UDP_PORT);
+    println!();
+
+    // ── IBKR: open a persistent connection to IB Gateway ──────────────────────
+    let ibkr_client: Option<Arc<Client>> = if mode == BrokerMode::Ibkr {
+        let gw_host = env::var("IB_GATEWAY_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+        let gw_port = env::var("IB_GATEWAY_PORT").unwrap_or_else(|_| "4001".to_string());
+        let addr    = format!("{}:{}", gw_host, gw_port);
+
+        println!("  Connecting to IB Gateway @ {} …", addr);
+        match Client::connect(&addr, 100) {
+            Ok(client) => {
+                println!("  ✅  Connected to IB Gateway!\n");
+                Some(Arc::new(client))
+            }
+            Err(e) => {
+                eprintln!("  ❌  IB Gateway connection failed: {}", e);
+                eprintln!("      Is Gateway/TWS running with API enabled on port {}?", gw_port);
+                eprintln!("      (Live Gateway = 4001 | Paper Gateway = 4002 | Live TWS = 7496 | Paper TWS = 7497)");
+                return Err(io::Error::new(io::ErrorKind::ConnectionRefused, e.to_string()));
+            }
+        }
+    } else {
+        println!("  PUBLIC.COM mode — Rust sniper in standby.");
+        println!("  Start public_sniper.py in another terminal.\n");
+        None
+    };
+
+    // ── Bind UDP socket ────────────────────────────────────────────────────────
+    let bind_addr = format!("127.0.0.1:{}", UDP_PORT);
+    let sock = UdpSocket::bind(&bind_addr).await?;
+    println!("👂  Listening for Brain signals on {} …\n", bind_addr);
+
+    let mut buf = [0u8; 1024];
 
     loop {
-        // Asynchronously wait for an incoming UDP packet
         let (len, addr) = sock.recv_from(&mut buf).await?;
-        
-        // Decode the UTF-8 payload
-        let msg = String::from_utf8_lossy(&buf[..len]);
-        println!("\n[SNIPER] Received packet from {:?}: {}", addr, msg);
-        
-        // Parse the comma-separated string: BUY,TQQQ,51.5,0.85,TIMESTAMP
-        let parts: Vec<&str> = msg.split(',').collect();
-        if parts.len() >= 4 {
-            let action = parts[0];
-            let ticker = parts[1];
-            let price = parts[2];
-            let confidence = parts[3];
-            
-            println!("   -> Action: {}", action);
-            println!("   -> Ticker: {}", ticker);
-            println!("   -> Target Price: {}", price);
-            println!("   -> AI Confidence: {}", confidence);
-            
-            // TODO: Route to IBKR SmartRouting via ibapi
-            println!("   -> [ACTION] Routing {} order for {} to IB Gateway...", action, ticker);
-        } else {
-            println!("   -> [WARNING] Malformed signal received.");
+        let msg = String::from_utf8_lossy(&buf[..len]).trim().to_string();
+        if msg.is_empty() { continue; }
+
+        println!("[SNIPER] ⚡  Signal from {:?} → {}", addr, msg);
+
+        // Format (from live_ib_engine.py / live_ibkr_engine.py):
+        //   ACTION,SYMBOL,PRICE,CONFIDENCE,TIMESTAMP
+        //   e.g. BUY,TQQQ  261219C00055000,1.35,0.82,1716123456.789
+        let parts: Vec<&str> = msg.splitn(5, ',').collect();
+        if parts.len() < 4 {
+            println!("   -> ⚠️   Malformed signal — skipping.\n");
+            continue;
         }
+
+        let action      = parts[0].trim().to_uppercase();
+        let symbol      = parts[1].trim().to_string();
+        let limit_price: f64 = parts[2].trim().parse().unwrap_or(0.0);
+        let confidence: f64  = parts[3].trim().parse().unwrap_or(0.0);
+
+        println!("   -> Action     : {}", action);
+        println!("   -> Symbol     : {}", symbol);
+        println!("   -> Limit      : ${:.4}", limit_price);
+        println!("   -> Confidence : {:.3}", confidence);
+
+        match mode {
+            BrokerMode::Ibkr => {
+                if let Some(ref client) = ibkr_client {
+                    let client_ref = Arc::clone(client);
+                    tokio::task::spawn_blocking(move || {
+                        execute_ibkr(&client_ref, &action, &symbol, limit_price, DEFAULT_QTY);
+                    });
+                }
+            }
+            BrokerMode::Public => {
+                println!("   -> [INFO] BROKER=PUBLIC set — stop this and run public_sniper.py.\n");
+            }
+        }
+    }
+}
+
+// ─── IBKR Order Execution ─────────────────────────────────────────────────────
+fn execute_ibkr(client: &Client, action: &str, symbol: &str, limit_price: f64, qty: f64) {
+    println!("   -> [IBKR] 🚀  Routing {} x{} {} @ ${:.4} …", action, qty, symbol, limit_price);
+
+    // OSI/local symbol (>10 chars or has spaces) → OPTIONS contract
+    // Short ticker → EQUITY fallback
+    let contract = if symbol.len() > 10 || symbol.contains(' ') {
+        Contract {
+            local_symbol:  symbol.to_string(),
+            security_type: SecurityType::Other("OPT".to_string()),
+            exchange:      "CBOE".to_string(),
+            currency:      "USD".to_string(),
+            ..Contract::default()
+        }
+    } else {
+        Contract::stock(symbol)
+    };
+
+    let order_action = match action {
+        "BUY"  => Action::Buy,
+        "SELL" => Action::Sell,
+        other  => {
+            println!("   -> [IBKR] ⚠️   Unknown action '{}' — skipping.\n", other);
+            return;
+        }
+    };
+
+    let order = order_builder::limit_order(order_action, qty, limit_price);
+
+    let order_id = client.next_order_id();
+    match client.place_order(order_id, &contract, &order) {
+        Ok(_)  => println!("   -> [IBKR] ✅  Order #{} placed: {} {} @ ${:.4}\n", order_id, action, symbol, limit_price),
+        Err(e) => println!("   -> [IBKR] ❌  place_order failed: {}\n", e),
     }
 }
