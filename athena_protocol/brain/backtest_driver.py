@@ -369,7 +369,25 @@ def _default_end() -> str:
     default=None,
     help="Override peak_give_back_frac (e.g. 0.30). Default: 0.55.",
 )
-def backtest(start: str, end: str, mode: str, output_dir: str, use_gpu: bool, num_combos: int, synthetic: bool, trimmed: bool, microstructure: bool, session: str, bb_std: float, flatten_hh: int, flatten_mm: int, peak_gb: float):
+@click.option(
+    "--stop-loss",
+    type=float,
+    default=None,
+    help="Override stop_loss_pct (e.g. -0.60). Default: -0.40.",
+)
+@click.option(
+    "--max-vvix",
+    type=float,
+    default=None,
+    help="Override max_vvix gate (e.g. 120). Default: 999 (off).",
+)
+@click.option(
+    "--term-slope",
+    type=float,
+    default=None,
+    help="Override min_term_structure_slope (e.g. -0.05). Default: -999 (off).",
+)
+def backtest(start: str, end: str, mode: str, output_dir: str, use_gpu: bool, num_combos: int, synthetic: bool, trimmed: bool, microstructure: bool, session: str, bb_std: float, flatten_hh: int, flatten_mm: int, peak_gb: float, stop_loss: float, max_vvix: float, term_slope: float):
     """
     Run VIX mean-reversion backtest with optional parameter optimization.
 
@@ -432,7 +450,16 @@ def backtest(start: str, end: str, mode: str, output_dir: str, use_gpu: bool, nu
             print(f"[FLATTEN] Override: {config.vix_params.flatten_hh:02d}:{config.vix_params.flatten_mm:02d} ET")
         if peak_gb is not None:
             config.vix_params.peak_give_back_frac = peak_gb
-            print(f"[PEAK_GB] Override: {peak_gb}")
+            print(f"[PEAK_GB]    Override: {peak_gb}")
+        if stop_loss is not None:
+            config.vix_params.stop_loss_pct = stop_loss
+            print(f"[STOP_LOSS]  Override: {stop_loss}")
+        if max_vvix is not None:
+            config.vix_params.max_vvix = max_vvix
+            print(f"[MAX_VVIX]   Override: {max_vvix}")
+        if term_slope is not None:
+            config.vix_params.min_term_structure_slope = term_slope
+            print(f"[TERM_SLOPE] Override: {term_slope}")
 
         if microstructure:
             config.ms_params.enabled = True
