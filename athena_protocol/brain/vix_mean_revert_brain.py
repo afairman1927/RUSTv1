@@ -648,6 +648,18 @@ class VixMeanRevertBrain:
             return False
         return dtime(9, 30) <= now.time() < dtime(16, 0)
 
+    def _vix_options_open(self) -> bool:
+        """VIX index options trade on CBOE during two windows only (ET, Mon-Fri):
+          Pre-market ETH : 3:00 AM – 9:15 AM
+          RTH + after    : 9:30 AM – 4:15 PM
+        No evening or overnight session exists for VIX index options.
+        """
+        now = datetime.now(ET)
+        if now.weekday() >= 5:
+            return False
+        t = now.time()
+        return dtime(3, 0) <= t < dtime(9, 15) or dtime(9, 30) <= t < dtime(16, 15)
+
     def _past_flatten_time(self) -> bool:
         """True when it's time to stop new entries and start closing open positions.
 
@@ -671,8 +683,9 @@ class VixMeanRevertBrain:
         if self._is_rth():
             return t >= dtime(RTH_FLATTEN_HH, RTH_FLATTEN_MM)
 
-        # Afternoon / Evening ETH: flatten at 8:00pm
-        return t >= dtime(AFT_ETH_FLATTEN_HH, AFT_ETH_FLATTEN_MM)
+        # After RTH: VIX index options close at 4:15 PM — no evening session exists.
+        # Always flatten; pre-market resumes at 3:00 AM next trading day.
+        return True
 
     def _exit_ticks_required(self, pos: 'HypotheticalPosition') -> int:
         """How many consecutive inside-box ticks before we confirm the exit.
@@ -979,6 +992,8 @@ class VixMeanRevertBrain:
             if self.daily_pnl <= DAILY_LOSS_LIMIT:
                 print(f"[RISK] Daily loss limit hit (${self.daily_pnl:.2f} <= ${DAILY_LOSS_LIMIT:.2f}) — no new entries today")
                 continue
+            if not self._vix_options_open():
+                continue  # midnight–3 AM and after 4:15 PM: VIX options closed
 
             # Trend filter: wait TREND_WATCH_MIN before entering a trending move
             if self.snap.is_trending and state in ('above_upper', 'below_lower'):
