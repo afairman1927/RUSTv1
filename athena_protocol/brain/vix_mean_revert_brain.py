@@ -112,6 +112,7 @@ STOP_LOSS_PCT      = -0.40   # exit if premium drops 40% from entry (kill bad fa
 COOLDOWN_SEC       = 180     # min time between successive entries (3 min)
 MAX_CONCURRENT     = 1       # cap on open positions (cash account: 1)
 DAILY_LOSS_LIMIT   = -300.0  # halt new entries for the day if realized P&L hits this
+MIN_BAND_WIDTH     =  0.50   # upper-lower must span ≥0.50 VIX pts — blocks warm-up noise
 RTH_ONLY           = False   # allow extended hours trading (8:15 PM - 9:15 AM ET)
 FLATTEN_HH         = 9       # force-close all positions at...
 FLATTEN_MM         = 13      # ...9:13 AM ET (before extended hours close at 9:15 AM)
@@ -482,7 +483,7 @@ class VixMeanRevertBrain:
         # Black-Scholes fallback
         S = self.snap.vx_front if self.snap.vx_front > 0 else self.snap.vix_spot
         K = strike
-        T = max(dte, 0) / 365.0
+        T = max(dte, 0.5) / 365.0  # floor at half-day so 0DTE options retain intraday time value
         r = 0.04
         sigma = self.snap.vvix / 100.0 if self.snap.vvix > 0 else 0.60
 
@@ -994,6 +995,9 @@ class VixMeanRevertBrain:
                 continue
             if not self._vix_options_open():
                 continue  # midnight–3 AM and after 4:15 PM: VIX options closed
+            band_width = self.snap.bb_upper - self.snap.bb_lower
+            if band_width < MIN_BAND_WIDTH:
+                continue  # bands too narrow — warm-up noise or VIX frozen, not a real signal
 
             # Trend filter: wait TREND_WATCH_MIN before entering a trending move
             if self.snap.is_trending and state in ('above_upper', 'below_lower'):
