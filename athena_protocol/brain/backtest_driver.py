@@ -339,7 +339,37 @@ def _default_end() -> str:
     is_flag=True,
     help="Enable microstructure gate (SPX OHLCV proxy filters) during backtest.",
 )
-def backtest(start: str, end: str, mode: str, output_dir: str, use_gpu: bool, num_combos: int, synthetic: bool, trimmed: bool, microstructure: bool):
+@click.option(
+    "--session",
+    type=click.Choice(["all", "london", "rth", "eth"]),
+    default="all",
+    help="Restrict entries to a session: all | london (03:00-09:15 ET) | rth (09:30-15:55 ET) | eth (non-RTH). Default: all",
+)
+@click.option(
+    "--bb-std",
+    type=float,
+    default=None,
+    help="Override bb_std_multiplier (e.g. 1.0, 1.5, 2.0). Default: use config default (2.0).",
+)
+@click.option(
+    "--flatten-hh",
+    type=int,
+    default=None,
+    help="Override flatten hour (ET). Default: 15 (3 PM).",
+)
+@click.option(
+    "--flatten-mm",
+    type=int,
+    default=None,
+    help="Override flatten minute (ET). Default: 50.",
+)
+@click.option(
+    "--peak-gb",
+    type=float,
+    default=None,
+    help="Override peak_give_back_frac (e.g. 0.30). Default: 0.55.",
+)
+def backtest(start: str, end: str, mode: str, output_dir: str, use_gpu: bool, num_combos: int, synthetic: bool, trimmed: bool, microstructure: bool, session: str, bb_std: float, flatten_hh: int, flatten_mm: int, peak_gb: float):
     """
     Run VIX mean-reversion backtest with optional parameter optimization.
 
@@ -388,6 +418,21 @@ def backtest(start: str, end: str, mode: str, output_dir: str, use_gpu: bool, nu
 
         config = BacktestConfig.default()
         config.use_gpu = use_gpu
+        config.vix_params.session_filter = session
+        if session != "all":
+            print(f"[SESSION] Filter: {session.upper()}")
+        if bb_std is not None:
+            config.vix_params.bb_std_multiplier = bb_std
+            print(f"[BB_STD]  Override: {bb_std}σ")
+        if flatten_hh is not None:
+            config.vix_params.flatten_hh = flatten_hh
+        if flatten_mm is not None:
+            config.vix_params.flatten_mm = flatten_mm
+        if flatten_hh is not None or flatten_mm is not None:
+            print(f"[FLATTEN] Override: {config.vix_params.flatten_hh:02d}:{config.vix_params.flatten_mm:02d} ET")
+        if peak_gb is not None:
+            config.vix_params.peak_give_back_frac = peak_gb
+            print(f"[PEAK_GB] Override: {peak_gb}")
 
         if microstructure:
             config.ms_params.enabled = True
