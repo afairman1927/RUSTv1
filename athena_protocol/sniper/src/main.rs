@@ -1,14 +1,13 @@
-﻿use std::env;
+use std::env;
 use std::io;
 use std::sync::Arc;
 use tokio::net::UdpSocket;
 
 use ibapi::Client;
-use ibapi::contracts::{Contract, SecurityType};
+use ibapi::contracts::{Contract, Currency, Exchange, SecurityType, Symbol};
 use ibapi::orders::{order_builder, Action};
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-// Must match UDP_PORT in live_ibkr_engine.py / live_ib_engine.py
 const UDP_PORT: u16 = 25005;
 const DEFAULT_QTY: f64 = 1.0;
 
@@ -44,7 +43,7 @@ async fn main() -> io::Result<()> {
         let addr    = format!("{}:{}", gw_host, gw_port);
 
         println!("  Connecting to IB Gateway @ {} …", addr);
-        match Client::connect(&addr, 100) {
+        match Client::connect(&addr, 100).await {
             Ok(client) => {
                 println!("  ✅  Connected to IB Gateway!\n");
                 Some(Arc::new(client))
@@ -76,9 +75,8 @@ async fn main() -> io::Result<()> {
 
         println!("[SNIPER] ⚡  Signal from {:?} → {}", addr, msg);
 
-        // Format (from live_ib_engine.py / live_ibkr_engine.py):
-        //   ACTION,SYMBOL,PRICE,CONFIDENCE,TIMESTAMP
-        //   e.g. BUY,TQQQ  261219C00055000,1.35,0.82,1716123456.789
+        // Format: ACTION,OSI_SYMBOL,LIMIT_PRICE,CONFIDENCE,TIMESTAMP
+        //   e.g.  BUY,VIX   260521P00020000,1.35,1.0,1716123456.789
         let parts: Vec<&str> = msg.splitn(5, ',').collect();
         if parts.len() < 4 {
             println!("   -> ⚠️   Malformed signal — skipping.\n");
@@ -99,8 +97,8 @@ async fn main() -> io::Result<()> {
             BrokerMode::Ibkr => {
                 if let Some(ref client) = ibkr_client {
                     let client_ref = Arc::clone(client);
-                    tokio::task::spawn_blocking(move || {
-                        execute_ibkr(&client_ref, &action, &symbol, limit_price, DEFAULT_QTY);
+                    tokio::spawn(async move {
+                        execute_ibkr(client_ref, action, symbol, limit_price, DEFAULT_QTY).await;
                     });
                 }
             }
@@ -112,24 +110,30 @@ async fn main() -> io::Result<()> {
 }
 
 // ─── IBKR Order Execution ─────────────────────────────────────────────────────
-fn execute_ibkr(client: &Client, action: &str, symbol: &str, limit_price: f64, qty: f64) {
+async fn execute_ibkr(client: Arc<Client>, action: String, symbol: String, limit_price: f64, qty: f64) {
     println!("   -> [IBKR] 🚀  Routing {} x{} {} @ ${:.4} …", action, qty, symbol, limit_price);
 
-    // OSI/local symbol (>10 chars or has spaces) → OPTIONS contract
-    // Short ticker → EQUITY fallback
+    // OSI/local symbol (>10 chars or has spaces) → VIX options on CBOE
+    // Short ticker → equity fallback via SMART routing
     let contract = if symbol.len() > 10 || symbol.contains(' ') {
         Contract {
-            local_symbol:  symbol.to_string(),
+            local_symbol:  symbol.clone(),
             security_type: SecurityType::Other("OPT".to_string()),
-            exchange:      "CBOE".to_string(),
-            currency:      "USD".to_string(),
+            exchange:      Exchange("CBOE".to_string()),
+            currency:      Currency("USD".to_string()),
             ..Contract::default()
         }
     } else {
-        Contract::stock(symbol)
+        Contract {
+            symbol:        Symbol(symbol.clone()),
+            security_type: SecurityType::Other("STK".to_string()),
+            exchange:      Exchange("SMART".to_string()),
+            currency:      Currency("USD".to_string()),
+            ..Contract::default()
+        }
     };
 
-    let order_action = match action {
+    let order_action = match action.as_str() {
         "BUY"  => Action::Buy,
         "SELL" => Action::Sell,
         other  => {
@@ -138,10 +142,10 @@ fn execute_ibkr(client: &Client, action: &str, symbol: &str, limit_price: f64, q
         }
     };
 
-    let order = order_builder::limit_order(order_action, qty, limit_price);
-
+    let order    = order_builder::limit_order(order_action, qty, limit_price);
     let order_id = client.next_order_id();
-    match client.place_order(order_id, &contract, &order) {
+
+    match client.place_order(order_id, &contract, &order).await {
         Ok(_)  => println!("   -> [IBKR] ✅  Order #{} placed: {} {} @ ${:.4}\n", order_id, action, symbol, limit_price),
         Err(e) => println!("   -> [IBKR] ❌  place_order failed: {}\n", e),
     }
