@@ -111,6 +111,7 @@ POSITION_CONTRACTS = 1       # contracts per fill (cash account, conservative)
 STOP_LOSS_PCT      = -0.40   # exit if premium drops 40% from entry (kill bad fades)
 COOLDOWN_SEC       = 180     # min time between successive entries (3 min)
 MAX_CONCURRENT     = 1       # cap on open positions (cash account: 1)
+DAILY_LOSS_LIMIT   = -300.0  # halt new entries for the day if realized P&L hits this
 RTH_ONLY           = False   # allow extended hours trading (8:15 PM - 9:15 AM ET)
 FLATTEN_HH         = 9       # force-close all positions at...
 FLATTEN_MM         = 13      # ...9:13 AM ET (before extended hours close at 9:15 AM)
@@ -320,6 +321,8 @@ class VixMeanRevertBrain:
         self.hypo_positions: list = []            # WATCH-MODE fake positions
         self.completed_hypo: list = []            # for end-of-session tally
         self.trend_watch_start: float = 0.0       # epoch when trend watch began
+        self.daily_pnl:         float = 0.0       # realized premium P&L today (ET date)
+        self._daily_pnl_date:   str   = ""        # ET date string for daily_pnl reset
         # Regime classifier
         self.regime_classifier = RegimeClassifier()
         self.current_regime: RegimeState = RegimeState.RISK_ON
@@ -725,6 +728,7 @@ class VixMeanRevertBrain:
         # Real option P&L = what we sold it for - what we paid for it
         # For a long option: P&L = exit_premium - entry_premium
         premium_pnl = exit_premium - pos.entry_premium
+        self.daily_pnl += premium_pnl
 
         # Also track VIX direction for analysis
         if pos.side == "PUT":
@@ -863,6 +867,14 @@ class VixMeanRevertBrain:
             await asyncio.sleep(SIGNAL_LOOP_SEC)
             self.refresh()
 
+            # Reset daily P&L accumulator at the start of each new ET calendar day
+            today_et = datetime.now(ET).strftime("%Y-%m-%d")
+            if today_et != self._daily_pnl_date:
+                if self._daily_pnl_date:
+                    print(f"[RISK] New trading day — resetting daily P&L (was ${self.daily_pnl:+.2f})")
+                self.daily_pnl = 0.0
+                self._daily_pnl_date = today_et
+
             # Need a warm buffer before any signal can fire
             if len(self.snap.vix_buffer) < BB_PERIOD:
                 continue
@@ -963,6 +975,9 @@ class VixMeanRevertBrain:
             if len(self.hypo_positions) >= MAX_CONCURRENT:
                 continue
             if now - self.last_signal_time < COOLDOWN_SEC:
+                continue
+            if self.daily_pnl <= DAILY_LOSS_LIMIT:
+                print(f"[RISK] Daily loss limit hit (${self.daily_pnl:.2f} <= ${DAILY_LOSS_LIMIT:.2f}) — no new entries today")
                 continue
 
             # Trend filter: wait TREND_WATCH_MIN before entering a trending move
