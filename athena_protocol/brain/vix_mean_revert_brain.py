@@ -92,7 +92,7 @@ IB_CLIENT_ID = int(os.getenv("VIX_BRAIN_CLIENT_ID", "128"))
 
 # ── UDP Signal Bus (compatible with existing executor) ────────────
 UDP_IP        = os.getenv("ATHENA_UDP_IP", "127.0.0.1")
-UDP_RUST_PORT = int(os.getenv("UDP_RUST_PORT", "5007"))
+UDP_RUST_PORT = int(os.getenv("UDP_RUST_PORT", "25005"))
 
 # ── Signal cadence ────────────────────────────────────────────────
 VIX_BUFFER_LEN   = 60    # rolling buffer of VIX prints for stats (~last 30 min @ 30s refresh)
@@ -614,21 +614,28 @@ class VixMeanRevertBrain:
         print(f"{'='*78}\n")
 
     # ── Signal placeholder ────────────────────────────────────────────
-    def _send_signal(self, action: str, right: str, strike_offset: int = 0):
-        """Stub that constructs a UDP signal compatible with the existing executor.
-        NOT WIRED into the loop - the signal_loop guards this behind ENABLE_TRADING.
+    def _osi_symbol(self, pos: 'HypotheticalPosition') -> str:
+        """Build OCC local_symbol for the Rust executor: VIX   YYMMDDP00020000"""
+        right   = "P" if pos.side == "PUT" else "C"
+        yymmdd  = pos.expiry[2:]                   # "20260521" → "260521"
+        strike_int = int(round(pos.strike * 1000)) # 20.0 → 20000
+        return f"{'VIX':<6s}{yymmdd}{right}{strike_int:08d}"
 
-        The full UDP packet shape (matching the executor's parser) must be
-        finalized when the trading rules are specified - strike resolution,
-        contract symbology for VIX options, and limit-price construction all
-        depend on what the user actually wants.
+    def _send_signal(self, action: str, pos: 'HypotheticalPosition', limit_price: float):
+        """Emit UDP order signal to the Rust executor (main.rs, port 25005).
+
+        Format: ACTION,OSI_SYMBOL,LIMIT_PRICE,CONFIDENCE,TIMESTAMP
+        Only fires when ENABLE_TRADING is True.
         """
-        # Placeholder payload - real one will resolve a real VIX option strike
-        # off self.vx_front and emit `BUY,VIX_OPT_SYMBOL,LIMIT,...` to UDP.
-        msg = f"{action},VIX_PENDING,{right},{strike_offset},{time.time()}"
-        self.udp.sendto(msg.encode(), (UDP_IP, UDP_RUST_PORT))
-        self.last_signal_time = time.time()
-        print(f"[SIGNAL-STUB] would emit: {msg}")
+        if not ENABLE_TRADING:
+            return
+        osi = self._osi_symbol(pos)
+        msg = f"{action},{osi},{limit_price:.2f},1.0,{time.time()}"
+        try:
+            self.udp.sendto(msg.encode(), (UDP_IP, UDP_RUST_PORT))
+            print(f"[SIGNAL] {msg}")
+        except Exception as e:
+            print(f"[SIGNAL ERROR] {e} — msg={msg}")
 
     # ── Loops ─────────────────────────────────────────────────────────
     def _is_rth(self) -> bool:
@@ -713,6 +720,7 @@ class VixMeanRevertBrain:
         )
         exit_premium = exit_bid_est   # we sell at the bid
         pos.exit_premium = exit_premium
+        self._send_signal("SELL", pos, exit_bid_est)  # limit = bid (what we receive)
 
         # Real option P&L = what we sold it for - what we paid for it
         # For a long option: P&L = exit_premium - entry_premium
@@ -839,9 +847,11 @@ class VixMeanRevertBrain:
         )
         self.hypo_positions.append(pos)
         self.last_signal_time = time.time()
+        self._send_signal("BUY", pos, entry_cost)   # limit = ask (what we pay)
         spread_info = f"bid={live_bid:.2f} ask={live_ask:.2f} spread={spread:.2f}" if source == "LIVE" else f"B-S={entry_cost:.2f} spread~{spread:.2f}"
+        tag = "ENTER" if ENABLE_TRADING else "WOULD ENTER"
         print(
-            f"[WOULD ENTER {side}] VIX {self.snap.vix_spot:.2f} (z{self.snap.vix_zscore:+.2f}) | "
+            f"[{tag} {side}] VIX {self.snap.vix_spot:.2f} (z{self.snap.vix_zscore:+.2f}) | "
             f"strike {strike:.1f} expiry {self.target_expiry} | {session} | "
             f"{spread_info} [{source}] | reason: {reason}"
         )
