@@ -108,11 +108,14 @@ EXIT_BAND_TOL      = 1.0     # exit when VIX is within this many std of the mean
                              # (i.e. exit at mean - 1std - "back inside the box")
 STRIKE_OFFSET      = 0       # 0=ATM (rounded to VX-front); +N=N strikes OTM
 POSITION_CONTRACTS = 1       # contracts per fill (cash account, conservative)
-STOP_LOSS_PCT      = -0.40   # exit if premium drops 40% from entry (kill bad fades)
+STOP_LOSS_PCT      = -0.99   # effectively disabled — PEAK_GIVE_BACK_FRAC is the exit
 COOLDOWN_SEC       = 180     # min time between successive entries (3 min)
 MAX_CONCURRENT     = 1       # cap on open positions (cash account: 1)
 DAILY_LOSS_LIMIT   = -300.0  # halt new entries for the day if realized P&L hits this
 MIN_BAND_WIDTH     =  0.50   # upper-lower must span ≥0.50 VIX pts — blocks warm-up noise
+MIN_ENTRY_PREMIUM  =  0.10   # skip entry if option quote is below this — blocks zero/stale quotes
+MAX_VVIX           = 120.0   # block entries when vol-of-vol > 120 (mean-reversion breaks down)
+MIN_TERM_SLOPE     = -0.05   # block entries in deep backwardation (VIX3M - VIX) / VIX < -0.05
 RTH_ONLY           = False   # allow extended hours trading (8:15 PM - 9:15 AM ET)
 FLATTEN_HH         = 9       # force-close all positions at...
 FLATTEN_MM         = 13      # ...9:13 AM ET (before extended hours close at 9:15 AM)
@@ -135,7 +138,7 @@ REVERT_TICKS_DEFAULT= 3   # all other sessions
 # ─── Peak-profit give-back guard ─────────────────────────────────
 # Once a trade peaks, don't let it give back more than this fraction
 # before exiting — prevents a winner turning into a loser on re-tests
-PEAK_GIVE_BACK_FRAC = 0.55   # exit if current pnl < peak * (1 - 0.55)
+PEAK_GIVE_BACK_FRAC = 0.30   # exit if current pnl < peak * (1 - 0.30) — lock in gains faster
 
 # ─── Trend filter (wait-and-watch in trending conditions) ────────
 # When VIX is trending (slope over recent buffer), delay entry by TREND_WATCH_MIN
@@ -377,9 +380,12 @@ class VixMeanRevertBrain:
         # VVIX - vol of vol. Optional; some accounts lack the index data subscription.
         try:
             vvix = Index("VVIX", "CBOE", "USD")
-            await self.ib.qualifyContractsAsync(vvix)
-            self.vvix_ticker = self.ib.reqMktData(vvix, "", False, False)
-            print("[BRAIN] Subscribed: VVIX")
+            qualified = await self.ib.qualifyContractsAsync(vvix)
+            if not qualified:
+                print("[BRAIN] VVIX contract not found on CBOE — check IB contract search")
+            else:
+                self.vvix_ticker = self.ib.reqMktData(vvix, "233", False, False)
+                print(f"[BRAIN] Subscribed: VVIX (conId={vvix.conId})")
         except Exception as e:
             print(f"[BRAIN] VVIX unavailable ({e}) - continuing without")
 
@@ -852,6 +858,10 @@ class VixMeanRevertBrain:
             side, strike, dte, live_bid, live_ask
         )
 
+        if entry_cost < MIN_ENTRY_PREMIUM:
+            print(f"[BRAIN] {side} blocked — entry premium ${entry_cost:.4f} < min ${MIN_ENTRY_PREMIUM:.2f} (stale/zero quote)")
+            return
+
         session = self._session_tag()
         pos = HypotheticalPosition(
             side=side,
@@ -998,6 +1008,12 @@ class VixMeanRevertBrain:
             band_width = self.snap.bb_upper - self.snap.bb_lower
             if band_width < MIN_BAND_WIDTH:
                 continue  # bands too narrow — warm-up noise or VIX frozen, not a real signal
+            if self.snap.vvix > 0 and self.snap.vvix > MAX_VVIX:
+                continue  # explosive vol-of-vol regime — mean-reversion thesis breaks down
+            if self.snap.vx_front > 0 and self.snap.vix_spot > 0:
+                term_slope = (self.snap.vx_front - self.snap.vix_spot) / self.snap.vix_spot
+                if term_slope < MIN_TERM_SLOPE:
+                    continue  # deep backwardation — crisis regime, don't fade
 
             # Trend filter: wait TREND_WATCH_MIN before entering a trending move
             if self.snap.is_trending and state in ('above_upper', 'below_lower'):
