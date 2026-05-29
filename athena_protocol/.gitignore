@@ -10,8 +10,9 @@ _athena_api.err
 _watchdog.log
 _watchdog.err
 
-# Watchdog lockfile
+# Watchdog runtime files
 _watchdog.pid
+_watchdog_state.json
 
 # Live runtime mirrors (schema is in brain/intl_regime_profile.py)
 intl_regime_profile.json
