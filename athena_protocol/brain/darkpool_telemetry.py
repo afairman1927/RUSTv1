@@ -77,6 +77,7 @@ class DarkPoolTelemetry:
             await asyncio.sleep(60)
 
     async def scan_eod_sweeps(self, spy: __import__('ib_insync').Contract):
+        now = datetime.now(EST)
         ticker = self.ib.reqMktData(spy, "", False, False)
         await asyncio.sleep(2) # accumulate ticks
         

@@ -1,0 +1,28 @@
+# Runtime stdout/err redirects from launchers
+_intl_daemon.log
+_intl_daemon.err
+_vix_brain.log
+_vix_brain.err
+_night_watcher.log
+_night_watcher.err
+_athena_api.log
+_athena_api.err
+_watchdog.log
+_watchdog.err
+
+# Watchdog lockfile
+_watchdog.pid
+
+# Live runtime mirrors (schema is in brain/intl_regime_profile.py)
+intl_regime_profile.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# OS
+Thumbs.db
+.DS_Store

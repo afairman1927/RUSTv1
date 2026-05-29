@@ -139,6 +139,34 @@ UNIVERSE: list[tuple[str, str, str]] = [
 # is still NaN after warm-up we stay in UNKNOWN and the brain stays gated off.
 REQUIRED_ROLES = {"equity_dev_exus", "equity_em", "fx_usd", "rates_long", "credit_hy_us"}
 
+# Fields in the evidence dict that should be non-zero in a healthy live session.
+# If every one of these is exactly 0.0 it means _pull_prices fed nothing through
+# the rolling buffer despite the classifier thinking it had data — almost
+# certainly a tick-drought / dead-subscription failure mode.  In that state we
+# fail closed (override to UNKNOWN, brain is gated off) instead of letting the
+# fallthrough classifier serve up GLOBAL_RISK_ON.
+_EVIDENCE_RETURN_FIELDS = (
+    "efa_ret_n", "eem_ret_n", "veu_ret_n", "uup_ret_n",
+    "fxy_ret_n", "tlt_ret_n", "ief_ret_n",
+    "hyg_ret_n", "emb_ret_n", "gld_ret_n",
+)
+
+
+def _evidence_is_degenerate(evidence: dict) -> bool:
+    """True iff every return-style field in evidence is exactly 0.0.
+    Warming-up evidence carries a {"warming_up": True} sentinel and is exempt.
+    """
+    if evidence.get("warming_up"):
+        return False
+    vals = [evidence.get(k, 0.0) for k in _EVIDENCE_RETURN_FIELDS]
+    if not vals:
+        return False
+    return all(v == 0.0 for v in vals)
+
+# Seconds without a non-None tick across the whole universe before we
+# conclude the subscriptions are dead and need to be re-issued.
+TICK_DROUGHT_SEC = 5.0 * REFRESH_SEC
+
 
 # ── Per-symbol rolling state ─────────────────────────────────────────────────
 
@@ -383,6 +411,13 @@ class IntlRegimeTracker:
         # Last broadcast timestamp — used for heartbeat re-broadcast cadence
         self._last_broadcast_ts: float = 0.0
 
+        # Last time _pull_prices saw a non-None tick for any symbol.  Used by
+        # the self-heal logic to detect a tick drought (dead subscriptions).
+        self._last_nonnull_tick_ts: float = 0.0
+        # Last time we issued a resubscribe — rate-limit to avoid hammering
+        # IB Gateway if the drought is genuinely persistent (gateway down etc).
+        self._last_resub_ts: float = 0.0
+
     # ── Boot ────────────────────────────────────────────────────────────────
 
     def _resume_seq(self) -> int:
@@ -432,8 +467,10 @@ class IntlRegimeTracker:
                 base = s.last_px or 100.0
                 drift = random.uniform(-0.0015, 0.0015)
                 s.update(base * (1.0 + drift))
+            self._last_nonnull_tick_ts = time.time()
             return
 
+        got_any = False
         for sym, ticker in self.tickers.items():
             # ib_insync convention: last is filled by trades, midpoint() falls
             # back to (bid+ask)/2 if last is stale; we prefer midpoint when
@@ -455,6 +492,60 @@ class IntlRegimeTracker:
                     px = float(close)
             if px is not None:
                 self.symbols[sym].update(px)
+                got_any = True
+        if got_any:
+            self._last_nonnull_tick_ts = time.time()
+
+    async def _resubscribe_if_drought(self) -> None:
+        """Self-heal: if no symbol has produced a non-None tick for more than
+        TICK_DROUGHT_SEC AND we haven't already resubscribed recently, cancel
+        and re-issue reqMktData for every symbol.  No-op in dry-run.
+        """
+        if self.dry_run or self.ib is None:
+            return
+        now = time.time()
+        # During initial warm-up _last_nonnull_tick_ts is 0.0; the daemon has
+        # just booted so don't treat that as a drought yet.  Subscribe() already
+        # ran; allow up to TICK_DROUGHT_SEC after boot before alarming.
+        if self._last_nonnull_tick_ts == 0.0:
+            # use connect-anchor: time since instance creation is implicit in
+            # the asyncio sleep cadence; first pull happens immediately so if
+            # we still see 0.0 after multiple iterations we treat it as a real
+            # drought.  Seed with current time on first call so a slow warm-up
+            # doesn't trigger immediate resubscribe.
+            self._last_nonnull_tick_ts = now
+            return
+        if (now - self._last_nonnull_tick_ts) < TICK_DROUGHT_SEC:
+            return
+        # Rate-limit resubscribe attempts — at most one every TICK_DROUGHT_SEC.
+        if (now - self._last_resub_ts) < TICK_DROUGHT_SEC:
+            return
+        self._last_resub_ts = now
+
+        logging.warning(
+            "[INTL] tick drought (%.0fs since last non-None tick) — "
+            "cancelling and re-issuing reqMktData for %d symbols",
+            now - self._last_nonnull_tick_ts, len(self.tickers),
+        )
+        from ib_insync import Stock
+        new_tickers: dict[str, object] = {}
+        for sym, exch, role in UNIVERSE:
+            old = self.tickers.get(sym)
+            contract = Stock(sym, exch, "USD")
+            try:
+                if old is not None:
+                    try:
+                        self.ib.cancelMktData(getattr(old, "contract", contract))
+                    except Exception:
+                        pass
+                await self.ib.qualifyContractsAsync(contract)
+                ticker = self.ib.reqMktData(contract, "", False, False)
+                new_tickers[sym] = ticker
+            except Exception as e:
+                logging.warning("[INTL] resubscribe failed for %s: %s", sym, e)
+        if new_tickers:
+            self.tickers = new_tickers
+            logging.info("[INTL] resubscribe complete — %d active tickers", len(new_tickers))
 
     # ── Broadcast ───────────────────────────────────────────────────────────
 
@@ -498,9 +589,28 @@ class IntlRegimeTracker:
                 # Allow ib_insync's background event loop to process the tick.
                 if not self.dry_run and self.ib is not None:
                     await asyncio.sleep(0)  # yield to the IB event loop
+                # Self-heal: re-issue reqMktData if we've been in a tick drought.
+                await self._resubscribe_if_drought()
                 self._pull_prices()
 
                 regime, evidence = self.classifier.classify(self.symbols)
+
+                # Fail-closed guard — if every return field in evidence is
+                # exactly 0.0 the daemon is publishing degenerate data despite
+                # the classifier thinking it had enough samples.  Override to
+                # UNKNOWN so the brain gates trading off instead of consuming
+                # a fallthrough GLOBAL_RISK_ON profile.
+                if _evidence_is_degenerate(evidence):
+                    if regime is not IntlRegime.UNKNOWN:
+                        logging.warning(
+                            "[INTL] degenerate evidence (all *_ret_n == 0.0) — "
+                            "forcing UNKNOWN; classifier said %s",
+                            regime.value,
+                        )
+                    regime = IntlRegime.UNKNOWN
+                    evidence = dict(evidence)
+                    evidence["degenerate"] = True
+
                 profile = default_profile_for(regime)
 
                 regime_changed = (regime != self.current_regime)
