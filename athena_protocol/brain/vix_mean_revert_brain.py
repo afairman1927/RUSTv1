@@ -55,6 +55,17 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from regime_classifier import RegimeClassifier, RegimeState
+from intl_regime_profile import (
+    IntlRegime,
+    PROFILE_UDP_HOST,
+    PROFILE_UDP_PORT,
+    TradingProfile,
+    default_profile_for,
+    parse_packet,
+    profile_from_payload,
+    read_mirror,
+    regime_from_payload,
+)
 from microstructure_engine import LiveIBKRHandler, MicrostructureParams, StrategyBrain
 
 ET = ZoneInfo("America/New_York")
@@ -155,11 +166,14 @@ ENABLE_TRADING = True  # PAPER TRADING - enabled for live signals
 # Morning ETH  (4:10am → 9:13am)  : flatten before 9:15am ETH close
 FLATTEN_HH         = 9    # 9:13 AM — morning ETH hard stop
 FLATTEN_MM         = 13
-# RTH          (9:30am → 3:55pm)  : flatten before 4:00pm RTH close
-RTH_FLATTEN_HH     = 15   # 3:55 PM — RTH hard stop
-RTH_FLATTEN_MM     = 55
-# Afternoon ETH (4:00pm → 8:00pm) : flatten at end of evening session
-AFT_ETH_FLATTEN_HH = 20   # 8:00 PM — evening ETH hard stop
+# RTH          (9:30am → 3:58pm)  : flatten before 4:00pm RTH close
+RTH_FLATTEN_HH     = 15   # 3:58 PM — RTH hard stop
+RTH_FLATTEN_MM     = 58
+# Post-close (4:00pm → 4:15pm)   : VIX options trade until 4:15 PM — flatten at 4:13 PM
+AFT_RTH_FLATTEN_HH = 16   # 4:13 PM — post-close hard stop
+AFT_RTH_FLATTEN_MM = 13
+# Afternoon ETH (after 4:15pm)   : no VIX options; flatten immediately
+AFT_ETH_FLATTEN_HH = 20   # kept for reference, not used
 AFT_ETH_FLATTEN_MM = 0
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -227,14 +241,14 @@ class VolSnapshot:
     def bb_upper(self) -> float:
         """Upper Bollinger band — uses regime-aware multiplier. Touches/breaks here -> fade with PUTS."""
         if self.vix_stdev <= 0:
-            return 0.0
+            return self.vix_mean
         return self.vix_mean + self.bb_std_multiplier * self.vix_stdev
 
     @property
     def bb_lower(self) -> float:
         """Lower Bollinger band — uses regime-aware multiplier. Touches/breaks here -> fade with CALLS."""
         if self.vix_stdev <= 0:
-            return 0.0
+            return self.vix_mean
         return max(0.0, self.vix_mean - self.bb_std_multiplier * self.vix_stdev)
 
     @property
@@ -330,6 +344,23 @@ class VixMeanRevertBrain:
         # Regime classifier
         self.regime_classifier = RegimeClassifier()
         self.current_regime: RegimeState = RegimeState.RISK_ON
+
+        # ── International regime overlay ────────────────────────────────
+        # Bootstrap from the on-disk mirror so we have a usable profile
+        # before the first UDP packet arrives (e.g. after a brain restart
+        # while the tracker is already running).
+        self.intl_regime:  IntlRegime     = IntlRegime.UNKNOWN
+        self.intl_profile: TradingProfile = default_profile_for(IntlRegime.UNKNOWN)
+        self._intl_last_seq: int   = -1
+        self._intl_last_ts:  float = 0.0
+        _boot = read_mirror()
+        if _boot is not None:
+            self.intl_regime  = regime_from_payload(_boot)
+            self.intl_profile = profile_from_payload(_boot)
+            self._intl_last_seq = int(_boot.get("seq", -1))
+            self._intl_last_ts  = float(_boot.get("ts", 0.0))
+            print(f"[INTL] bootstrapped from mirror: {self.intl_regime.value} "
+                  f"(seq={self._intl_last_seq})")
 
         # Microstructure engine (live mode — BBO + tape from SPY ticker)
         # Disabled by default; flip ms_params.enabled=True after calibration.
@@ -571,7 +602,9 @@ class VixMeanRevertBrain:
                     f"[{self.regime_classifier.describe(regime)}]"
                 )
                 self.current_regime = regime
-            self.snap.bb_std_multiplier = multiplier
+            # International regime widens (or tightens) the band on top of
+            # the local VIX regime — scale, don't replace, the multiplier.
+            self.snap.bb_std_multiplier = multiplier * self.intl_profile.bb_std_multiplier_scale
 
     # ── Display ───────────────────────────────────────────────────────
     def print_status(self):
@@ -594,6 +627,12 @@ class VixMeanRevertBrain:
         print(f"\n{'='*78}")
         print(f"  VIX Range-Box Mean Reversion -- {now_et}")
         print(f"  Regime:      {self.current_regime.value:<16}  [{regime_label}]")
+        intl_age = (time.time() - self._intl_last_ts) if self._intl_last_ts else float('inf')
+        intl_stale_tag = " (STALE)" if intl_age > 180 else ""
+        print(f"  Intl regime: {self.intl_regime.value:<16}  "
+              f"sz×{self.intl_profile.position_size_mult:.2f} "
+              f"z≥{self.intl_profile.signal_threshold_z:.2f} "
+              f"sides={self.intl_profile.allowed_sides}{intl_stale_tag}")
         print(f"  BB_STD:      {s.bb_std_multiplier:.1f}σ  (dynamic — regime-adjusted)")
         print(f"  VIX spot:    {s.vix_spot:7.2f}   z={z:+.2f}")
         print(f"  Box upper:   {s.bb_upper:7.2f}   ({s.bb_std_multiplier:.1f}σ above mean)")
@@ -670,11 +709,13 @@ class VixMeanRevertBrain:
     def _past_flatten_time(self) -> bool:
         """True when it's time to stop new entries and start closing open positions.
 
-        Three distinct flatten windows — brain runs 4:10am straight through evening ETH:
+        Four distinct flatten windows:
 
-          Morning ETH  (before 9:30)  → flatten at 9:13am before 9:15am ETH close.
-          RTH          (9:30 - 16:00) → flatten at 3:55pm before 4:00pm close.
-          Afternoon ETH (after 16:00) → flatten at 8:00pm to end the evening session.
+          Morning ETH  (before 9:30)       → flatten at 9:13am before 9:15am ETH close.
+          RTH          (9:30 - 16:00)      → flatten at 3:58pm before 4:00pm close.
+          Post-close   (4:00pm - 4:15pm)   → flatten at 4:13pm; VIX options still live,
+                                             uncertainty premium bleeds out fast post-close.
+          After 4:15pm                     → always flatten, no VIX options available.
 
         The 9:13–9:30 gap is intentional: clear morning ETH positions, then let
         the buffer warm up before RTH entries begin at 9:30am.
@@ -686,12 +727,16 @@ class VixMeanRevertBrain:
         if t < dtime(9, 30):
             return t >= dtime(FLATTEN_HH, FLATTEN_MM)
 
-        # RTH: flatten at 3:55pm
+        # RTH: flatten at 3:58pm
         if self._is_rth():
             return t >= dtime(RTH_FLATTEN_HH, RTH_FLATTEN_MM)
 
-        # After RTH: VIX index options close at 4:15 PM — no evening session exists.
-        # Always flatten; pre-market resumes at 3:00 AM next trading day.
+        # Post-close window (4:00–4:15 PM): VIX options still live — flatten at 4:13 PM.
+        # VIX typically reverts hard as SPX options expire and uncertainty premium bleeds out.
+        if t < dtime(16, 15):
+            return t >= dtime(AFT_RTH_FLATTEN_HH, AFT_RTH_FLATTEN_MM)
+
+        # After 4:15 PM: VIX options closed, no evening session.
         return True
 
     def _exit_ticks_required(self, pos: 'HypotheticalPosition') -> int:
@@ -887,8 +932,24 @@ class VixMeanRevertBrain:
     async def signal_loop(self):
         """Range-box entry/exit decisions. WATCH MODE prints WOULD-ENTER/EXIT signals
         without firing real orders. Flip ENABLE_TRADING after observation."""
+        _closed_logged = False
         while True:
             await asyncio.sleep(SIGNAL_LOOP_SEC)
+
+            # ── Market calendar guard (intra-loop) ──────────────────────────
+            closed, reason = _is_market_closed()
+            if closed:
+                if not _closed_logged:
+                    nxt = _next_trading_day(datetime.now(ET).date())
+                    print(f"[CALENDAR] Market closed ({reason}). "
+                          f"Signal loop paused. Next trading day: {nxt}. "
+                          f"Sleeping in 5-min intervals — Ctrl+C to stop.")
+                    _closed_logged = True
+                await asyncio.sleep(300)  # 5-min nap, then re-check
+                continue
+            _closed_logged = False  # reset when market re-opens
+            # ────────────────────────────────────────────────────────────────
+
             self.refresh()
 
             # Reset daily P&L accumulator at the start of each new ET calendar day
@@ -996,9 +1057,16 @@ class VixMeanRevertBrain:
                     )
 
             # ── Entry logic: only on band breaks ──────────────────────────
-            if len(self.hypo_positions) >= MAX_CONCURRENT:
+            # International regime overlay — kill switch + sizing/cooldown
+            if not self.intl_profile.enable_trading:
+                # Hard freeze from the tracker (e.g. GLOBAL_STRESS regime).
                 continue
-            if now - self.last_signal_time < COOLDOWN_SEC:
+            intl_max_concurrent = min(MAX_CONCURRENT, self.intl_profile.max_concurrent)
+            intl_cooldown_sec   = max(COOLDOWN_SEC,   self.intl_profile.cooldown_sec)
+
+            if len(self.hypo_positions) >= intl_max_concurrent:
+                continue
+            if now - self.last_signal_time < intl_cooldown_sec:
                 continue
             if self.daily_pnl <= DAILY_LOSS_LIMIT:
                 print(f"[RISK] Daily loss limit hit (${self.daily_pnl:.2f} <= ${DAILY_LOSS_LIMIT:.2f}) — no new entries today")
@@ -1031,12 +1099,17 @@ class VixMeanRevertBrain:
                     print("[TREND WATCH] slope flattened, clearing watch timer")
                 self.trend_watch_start = 0
 
-            if state == 'above_upper':
+            # Z-score gate from intl profile — require stronger signals in stress
+            if abs(self.snap.vix_zscore) < self.intl_profile.signal_threshold_z:
+                continue
+            allowed = set(self.intl_profile.allowed_sides)
+
+            if state == 'above_upper' and "PUT" in allowed:
                 self._open_hypo_position(
                     "PUT",
                     reason="VIX {:.2f} > upper band {:.2f}".format(self.snap.vix_spot, self.snap.bb_upper),
                 )
-            elif state == 'below_lower':
+            elif state == 'below_lower' and "CALL" in allowed:
                 self._open_hypo_position(
                     "CALL",
                     reason="VIX {:.2f} < lower band {:.2f}".format(self.snap.vix_spot, self.snap.bb_lower),
@@ -1045,9 +1118,69 @@ class VixMeanRevertBrain:
             if ENABLE_TRADING and self.hypo_positions:
                 pass  # TODO: real order placement
 
+    async def intl_profile_listener(self):
+        """Listen for TradingProfile broadcasts from international_regime_tracker.
+
+        The tracker pushes a UDP datagram on every regime change and as a
+        heartbeat every PROFILE_HEARTBEAT_SEC seconds.  We update
+        self.intl_profile in place — the signal_loop() reads it on every
+        iteration, so the next entry decision after a regime change uses
+        the new profile."""
+        loop = asyncio.get_event_loop()
+
+        class _Protocol(asyncio.DatagramProtocol):
+            def __init__(self, brain): self.brain = brain
+            def datagram_received(self, data, addr):
+                payload = parse_packet(data)
+                if payload is None:
+                    return
+                seq = int(payload.get("seq", -1))
+                if seq <= self.brain._intl_last_seq:
+                    return  # duplicate / out-of-order
+                new_regime  = regime_from_payload(payload)
+                new_profile = profile_from_payload(payload)
+                if new_regime != self.brain.intl_regime:
+                    print(f"[INTL] {self.brain.intl_regime.value} → {new_regime.value}  "
+                          f"sz×{new_profile.position_size_mult:.2f} "
+                          f"z≥{new_profile.signal_threshold_z:.2f} "
+                          f"sides={new_profile.allowed_sides} "
+                          f"trade={'ON' if new_profile.enable_trading else 'OFF'}  "
+                          f"[{payload.get('regime_label','')}]")
+                self.brain.intl_regime  = new_regime
+                self.brain.intl_profile = new_profile
+                self.brain._intl_last_seq = seq
+                self.brain._intl_last_ts  = float(payload.get("ts", 0.0))
+
+        try:
+            await loop.create_datagram_endpoint(
+                lambda: _Protocol(self),
+                local_addr=(PROFILE_UDP_HOST, PROFILE_UDP_PORT),
+                reuse_port=False,
+            )
+            print(f"[INTL] listener bound to {PROFILE_UDP_HOST}:{PROFILE_UDP_PORT}")
+        except OSError as e:
+            print(f"[INTL] listener bind failed ({e}) — using bootstrapped profile only")
+
+        # Keep the coroutine alive so asyncio.gather doesn't return early.
+        while True:
+            await asyncio.sleep(3600)
+
     async def status_loop(self):
+        _closed_logged = False
         while True:
             await asyncio.sleep(STATUS_LOOP_SEC)
+
+            # ── Market calendar guard (intra-loop) ──────────────────────────
+            closed, reason = _is_market_closed()
+            if closed:
+                if not _closed_logged:
+                    print(f"[CALENDAR] Status loop paused — market closed ({reason}).")
+                    _closed_logged = True
+                await asyncio.sleep(300)
+                continue
+            _closed_logged = False
+            # ────────────────────────────────────────────────────────────────
+
             self.refresh()
             self.print_status()
 
@@ -1059,9 +1192,9 @@ class VixMeanRevertBrain:
         print("  Spread-aware entry: ACTIVE (ask=entry  bid=exit)")
         print("  Session tagging   : ACTIVE (RTH / ETH per trade)")
         print("  Trading           : {}".format("ENABLED" if ENABLE_TRADING else "DISABLED (watch mode)"))
-        print("  Flatten windows   : ETH {}:{:02d}  RTH {}:{:02d}  AFT-ETH {}:{:02d}".format(
+        print("  Flatten windows   : ETH {}:{:02d}  RTH {}:{:02d}  POST-CLOSE {}:{:02d}".format(
             FLATTEN_HH, FLATTEN_MM, RTH_FLATTEN_HH, RTH_FLATTEN_MM,
-            AFT_ETH_FLATTEN_HH, AFT_ETH_FLATTEN_MM))
+            AFT_RTH_FLATTEN_HH, AFT_RTH_FLATTEN_MM))
         print("="*72 + "\n")
 
         await self.connect()
@@ -1071,10 +1204,98 @@ class VixMeanRevertBrain:
         await asyncio.gather(
             self.status_loop(),
             self.signal_loop(),
+            self.intl_profile_listener(),
         )
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+# Market Calendar Guard
+# Blocks the brain from running on weekends and US market holidays.
+# If launched on a closed day it sleeps until 4:00 AM ET on the next trading
+# day, then starts normally.  This prevents the brain from spinning against
+# stale IB data all weekend and generating spurious signals.
+# ═════════════════════════════════════════════════════════════════════════════
+
+# NYSE/CBOE holiday schedule — update each year
+_US_MARKET_HOLIDAYS: set[date] = {
+    # 2025
+    date(2025,  1,  1),  # New Year's Day
+    date(2025,  1, 20),  # MLK Day
+    date(2025,  2, 17),  # Presidents' Day
+    date(2025,  4, 18),  # Good Friday
+    date(2025,  5, 26),  # Memorial Day
+    date(2025,  7,  4),  # Independence Day
+    date(2025,  9,  1),  # Labor Day
+    date(2025, 11, 27),  # Thanksgiving
+    date(2025, 12, 25),  # Christmas
+    # 2026
+    date(2026,  1,  1),  # New Year's Day
+    date(2026,  1, 19),  # MLK Day
+    date(2026,  2, 16),  # Presidents' Day
+    date(2026,  4,  3),  # Good Friday
+    date(2026,  5, 25),  # Memorial Day
+    date(2026,  7,  3),  # Independence Day (observed)
+    date(2026,  9,  7),  # Labor Day
+    date(2026, 11, 26),  # Thanksgiving
+    date(2026, 12, 25),  # Christmas
+}
+
+def _next_trading_day(from_date: date) -> date:
+    """Return the next calendar day that is a weekday and not a market holiday."""
+    import datetime as _dt
+    d = from_date + _dt.timedelta(days=1)
+    while d.weekday() >= 5 or d in _US_MARKET_HOLIDAYS:
+        d += _dt.timedelta(days=1)
+    return d
+
+def _is_market_closed() -> tuple[bool, str]:
+    """Return (True, reason) if markets are closed right now, else (False, '')."""
+    today = datetime.now(ET).date()
+    if today.weekday() >= 5:
+        return True, "weekend"
+    if today in _US_MARKET_HOLIDAYS:
+        return True, "market holiday"
+    return False, ""
+
+
+def _wait_for_market():
+    """
+    If today is a weekend or holiday, sleep until 04:00 ET on the next trading
+    day, then return.  Prints a countdown so it's obvious what the process is
+    doing if someone checks the window.
+    """
+    while True:
+        now_et = datetime.now(ET)
+        today  = now_et.date()
+        is_weekend = today.weekday() >= 5          # Sat=5, Sun=6
+        is_holiday = today in _US_MARKET_HOLIDAYS
+
+        if not is_weekend and not is_holiday:
+            return  # normal trading day — proceed
+
+        reason = "weekend" if is_weekend else "market holiday"
+        nxt    = _next_trading_day(today)
+        wake   = datetime(nxt.year, nxt.month, nxt.day, 4, 0, 0, tzinfo=ET)
+        secs   = (wake - now_et).total_seconds()
+
+        print(f"\n[CALENDAR] Today ({today}) is a {reason}. Markets closed.")
+        print(f"[CALENDAR] Sleeping until {wake.strftime('%Y-%m-%d %H:%M ET')} "
+              f"({secs/3600:.1f}h)  —  Ctrl+C to abort.\n")
+
+        # Sleep in 60-minute chunks, printing a heartbeat so the window stays alive
+        while secs > 0:
+            chunk = min(3600, secs)
+            time.sleep(chunk)
+            secs -= chunk
+            now_et = datetime.now(ET)
+            if secs > 0:
+                print(f"[CALENDAR] Still sleeping … {secs/3600:.1f}h remaining "
+                      f"(next check at {now_et.strftime('%H:%M ET')})")
+        # Loop back and re-check (handles multi-day holiday runs cleanly)
+
+
 if __name__ == "__main__":
+    _wait_for_market()
     brain = VixMeanRevertBrain()
     try:
         _loop.run_until_complete(brain.run())

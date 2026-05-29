@@ -1,0 +1,44 @@
+{
+  "VIX_5_mins": {
+    "symbol": "VIX",
+    "bar_size": "5 mins",
+    "date_range": "2026-03-01 to 2026-05-06",
+    "downloaded": "2026-05-07T02:39:44.858888",
+    "filename": "vix_5_mins_2026_03_01_to_2026_05_06.parquet"
+  },
+  "SPX_5_mins": {
+    "symbol": "SPX",
+    "bar_size": "5 mins",
+    "date_range": "2026-03-01 to 2026-05-06",
+    "downloaded": "2026-05-07T02:39:56.344777",
+    "filename": "spx_5_mins_2026_03_01_to_2026_05_06.parquet"
+  },
+  "VX_5_mins": {
+    "symbol": "VX",
+    "bar_size": "5 mins",
+    "date_range": "2026-03-01 to 2026-05-06",
+    "downloaded": "2026-05-07T04:09:18.068412",
+    "filename": "vx_5_mins_2026_03_01_to_2026_05_06.parquet"
+  },
+  "SPX_1_min": {
+    "symbol": "SPX",
+    "bar_size": "1 min",
+    "date_range": "2026-03-01 to 2026-05-06",
+    "downloaded": "2026-05-07T04:11:18.156609",
+    "filename": "spx_1_min_2026_03_01_to_2026_05_06.parquet"
+  },
+  "VIX_1_min": {
+    "symbol": "VIX",
+    "bar_size": "1 min",
+    "date_range": "2026-03-01 to 2026-05-06",
+    "downloaded": "2026-05-18T06:09:07.417756",
+    "filename": "vix_1_min_2026_03_01_to_2026_05_06.parquet"
+  },
+  "VX_1_min": {
+    "symbol": "VX",
+    "bar_size": "1 min",
+    "date_range": "2026-03-01 to 2026-05-06",
+    "downloaded": "2026-05-18T06:09:07.886916",
+    "filename": "vx_1_min_2026_03_01_to_2026_05_06.parquet"
+  }
+}

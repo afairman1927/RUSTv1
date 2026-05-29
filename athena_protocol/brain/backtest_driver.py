@@ -417,7 +417,7 @@ def backtest(start: str, end: str, mode: str, output_dir: str, use_gpu: bool, nu
     )
 
     try:
-        data = asyncio.run(load_all_data(start, end, use_cache=True, use_synthetic=synthetic))
+        data = asyncio.run(load_all_data(start, end, use_cache=False, use_synthetic=synthetic))
     except Exception as e:
         print(f"\n[FAIL] Failed to load data: {e}")
         return

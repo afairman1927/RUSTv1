@@ -427,14 +427,14 @@ class PositionTracker:
         if not self.closed_trades:
             return {
                 "total_trades": 0,
-                "win_rate": None,
+                "win_rate_pct": 0.0,
                 "total_pnl": 0.0,
                 "final_equity": self.cash,
-                "avg_trade_pnl": None,
-                "max_win": None,
-                "max_loss": None,
-                "profit_factor": None,
-                "avg_hold_seconds": None,
+                "avg_trade_pnl": 0.0,
+                "max_win": 0.0,
+                "max_loss": 0.0,
+                "profit_factor": 0.0,
+                "avg_hold_seconds": 0.0,
             }
 
         total_pnl = sum(t.gross_premium_pnl for t in self.closed_trades)

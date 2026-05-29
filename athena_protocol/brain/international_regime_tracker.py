@@ -1,0 +1,660 @@
+"""
+Athena International Markets Regime Tracker
+===========================================
+Background daemon that watches global cross-asset tape and publishes a
+TradingProfile to the active brain.  Runs as its own asyncio process with its
+own IB Gateway clientId so it never contends with the brain for ticks.
+
+Architecture
+------------
+   ┌────────────────────────────────────────────────────────────────────┐
+   │  international_regime_tracker (this file, clientId=142)            │
+   │                                                                    │
+   │  IB Gateway ─► ETF / FX / rates / credit / commodity tickers       │
+   │            ─► rolling return + z-score buffers                     │
+   │            ─► IntlRegimeClassifier (cross-asset rules + hysteresis)│
+   │            ─► default_profile_for(regime)                          │
+   │            ─► UDP broadcast to brain (port 25010)                  │
+   │            ─► JSON mirror to /athena_protocol/intl_regime_profile  │
+   └────────────────────────────────────────────────────────────────────┘
+                                  │
+                                  ▼  UDP (low-latency) + JSON (durable)
+   ┌────────────────────────────────────────────────────────────────────┐
+   │  vix_mean_revert_brain.py (clientId=128) — see INTL_REGIME_BOT_PATCH │
+   │  Applies profile overlay before every entry decision.               │
+   └────────────────────────────────────────────────────────────────────┘
+
+Instruments tracked (all US-listed ETF proxies — single IBKR market-data line,
+no extra subscriptions needed):
+
+  Equity-global:  EFA (developed ex-US), EEM (EM), VEU (all-world ex-US)
+  Equity-region:  EWG (Germany), EWU (UK), EWJ (Japan), FXI (China),
+                  INDA (India), EWZ (Brazil)
+  FX:             UUP (USD long), FXE (EUR), FXY (JPY)
+  Rates:          TLT (UST 20+y), IEF (UST 7-10y)
+  Credit:         HYG (US HY), EMB (EM USD-denom sov)
+  Commodities:    GLD (gold), USO (oil), CPER (copper)
+
+ETFs reprice global news fast enough during US RTH for a regime-level signal,
+and overnight they sit on close — which is fine because the brain doesn't
+trade overnight either.
+
+Running
+-------
+    python -m brain.international_regime_tracker
+        # production — connects to IB on port 4002, clientId 142
+
+    python -m brain.international_regime_tracker --dry-run
+        # synthetic-data mode for offline classifier verification
+
+    python -m brain.international_regime_tracker --self-test
+        # synthetic regime walkthrough, no IB, no UDP
+
+Env overrides
+-------------
+    IB_HOST, IB_PORT                        (defaults: 127.0.0.1:4002)
+    INTL_TRACKER_CLIENT_ID                  (default: 142)
+    ATHENA_INTL_UDP_HOST/_PORT              (defaults: 127.0.0.1:25010)
+    ATHENA_INTL_HEARTBEAT_SEC               (default: 60)
+    ATHENA_INTL_PROFILE_PATH                (default: ../intl_regime_profile.json)
+    ATHENA_INTL_REFRESH_SEC                 (default: 10)
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import os
+import random
+import socket
+import statistics
+import sys
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+# Local import — sits next to this file in /brain/
+from intl_regime_profile import (
+    DEFAULT_PROFILES,
+    IntlRegime,
+    PROFILE_HEARTBEAT_SEC,
+    PROFILE_MIRROR_PATH,
+    PROFILE_UDP_HOST,
+    PROFILE_UDP_PORT,
+    TradingProfile,
+    build_packet,
+    default_profile_for,
+    describe,
+    rank,
+    read_mirror,
+    write_mirror,
+)
+
+
+# ── Config ───────────────────────────────────────────────────────────────────
+
+IB_HOST          = os.getenv("IB_HOST", "127.0.0.1")
+IB_PORT          = int(os.getenv("IB_PORT", "4002"))
+# Distinct from vix_mean_revert_brain (128) and any sector brain (126).
+# Stays inside IB Gateway's 32-client cap.
+CLIENT_ID        = int(os.getenv("INTL_TRACKER_CLIENT_ID", "142"))
+REFRESH_SEC      = float(os.getenv("ATHENA_INTL_REFRESH_SEC", "10"))
+RETURN_LOOKBACK  = 60     # number of refresh samples for rolling return / z-score
+                          # ~10 min @ 10s refresh — short enough to catch regime
+                          # shifts, long enough to wash out single-tick noise
+
+# Universe ----------------------------------------------------------------
+# (symbol, exchange, role) — exchange "SMART" routes through IBKR's smart-router.
+UNIVERSE: list[tuple[str, str, str]] = [
+    # Global / regional equity
+    ("EFA",  "SMART", "equity_dev_exus"),
+    ("EEM",  "SMART", "equity_em"),
+    ("VEU",  "SMART", "equity_world_exus"),
+    ("EWG",  "SMART", "equity_germany"),
+    ("EWU",  "SMART", "equity_uk"),
+    ("EWJ",  "SMART", "equity_japan"),
+    ("FXI",  "SMART", "equity_china"),
+    ("INDA", "SMART", "equity_india"),
+    ("EWZ",  "SMART", "equity_brazil"),
+    # FX
+    ("UUP",  "SMART", "fx_usd"),
+    ("FXE",  "SMART", "fx_eur"),
+    ("FXY",  "SMART", "fx_jpy"),
+    # Rates
+    ("TLT",  "SMART", "rates_long"),
+    ("IEF",  "SMART", "rates_mid"),
+    # Credit
+    ("HYG",  "SMART", "credit_hy_us"),
+    ("EMB",  "SMART", "credit_em_sov"),
+    # Commodities
+    ("GLD",  "SMART", "comm_gold"),
+    ("USO",  "SMART", "comm_oil"),
+    ("CPER", "SMART", "comm_copper"),
+]
+
+# Symbols that MUST have data for a meaningful classification.  If any of these
+# is still NaN after warm-up we stay in UNKNOWN and the brain stays gated off.
+REQUIRED_ROLES = {"equity_dev_exus", "equity_em", "fx_usd", "rates_long", "credit_hy_us"}
+
+
+# ── Per-symbol rolling state ─────────────────────────────────────────────────
+
+@dataclass
+class SymbolState:
+    symbol:   str
+    role:     str
+    prices:   deque[float] = field(default_factory=lambda: deque(maxlen=RETURN_LOOKBACK))
+    last_px:  float = 0.0
+
+    def update(self, px: float) -> None:
+        if px is None or px <= 0:
+            return
+        self.last_px = float(px)
+        self.prices.append(float(px))
+
+    @property
+    def ret_n(self) -> float:
+        """Return from oldest to newest sample in the buffer (proxies a few hours)."""
+        if len(self.prices) < 5:
+            return 0.0
+        old = self.prices[0]
+        new = self.prices[-1]
+        return (new / old) - 1.0 if old > 0 else 0.0
+
+    @property
+    def zscore(self) -> float:
+        """Z-score of latest price against the buffer."""
+        if len(self.prices) < 10:
+            return 0.0
+        mu = statistics.fmean(self.prices)
+        sd = statistics.pstdev(self.prices)
+        if sd <= 0:
+            return 0.0
+        return (self.prices[-1] - mu) / sd
+
+    @property
+    def has_data(self) -> bool:
+        return len(self.prices) >= 10 and self.last_px > 0
+
+
+# ── Classifier ───────────────────────────────────────────────────────────────
+
+class IntlRegimeClassifier:
+    """Cross-asset classifier.  Stateful (keeps hysteresis history).
+
+    Decision tree (highest-stress wins):
+
+      1. **GLOBAL_STRESS** — EFA + EEM both deep red AND credit (HYG, EMB)
+         deep red AND TLT bid.  Synchronized risk-off.
+      2. **FLIGHT_TO_QUALITY** — TLT firm bid (positive return, big +z) AND
+         equities (EFA, EEM) red AND JPY (FXY) firm.  Bonds-up + stocks-down
+         signature; not yet to the point of credit blowing out.
+      3. **USD_STRESS** — UUP up sharply (+z >= UUP_STRESS_Z) AND EM equity
+         (EEM) red AND EM credit (EMB) red.  Dollar-shock signature.
+      4. **GLOBAL_DECOUPLE** — Regional dispersion is large: max(returns) −
+         min(returns) across EWG/EWU/EWJ/FXI/INDA/EWZ > DISPERSION_THRESH.
+      5. **RECOVERY_RALLY** — HYG positive, EEM positive, UUP red, but the
+         5-day-ish return on EFA is still below the 0-line (i.e. we've been
+         lower; this is a bounce, not a new bull).
+      6. **US_LEADERSHIP** — UUP firm AND EFA flat-to-down AND EEM flat-to-down
+         (intl lagging) — without the USD_STRESS signature.
+      7. **GLOBAL_RISK_ON** — fallthrough when nothing stressed.
+    """
+
+    # Thresholds — calibrated for the 10s × 60-sample buffer above.
+    # Tune via env override if you change REFRESH_SEC.
+    EQ_RED          = -0.005     # -0.5% → "deep red" on a single equity proxy
+    EQ_DEEP_RED     = -0.010
+    CREDIT_RED      = -0.003
+    CREDIT_DEEP_RED = -0.006
+    TLT_BID         =  0.003
+    TLT_FIRM_BID    =  0.005
+    UUP_FIRM        =  0.003
+    UUP_STRESS_Z    =  1.50      # z-score, not return
+    DISPERSION_THRESH = 0.012    # 1.2% spread between best/worst region
+    DEFAULT_HYSTERESIS_LEN = 3
+
+    def __init__(self, hysteresis_len: int = DEFAULT_HYSTERESIS_LEN):
+        self.hysteresis_len  = hysteresis_len
+        self._history: list[IntlRegime] = []
+
+    # ── Public API ──────────────────────────────────────────────────────────
+
+    def classify(self, syms: dict[str, SymbolState]) -> tuple[IntlRegime, dict]:
+        """Return (regime, evidence dict).  Evidence is attached to the UDP packet."""
+        raw, ev = self._raw_classify(syms)
+        stable  = self._apply_hysteresis(raw)
+        return stable, ev
+
+    # ── Raw rules ───────────────────────────────────────────────────────────
+
+    def _raw_classify(self, syms: dict[str, SymbolState]) -> tuple[IntlRegime, dict]:
+        def ret(role: str) -> float:
+            for s in syms.values():
+                if s.role == role:
+                    return s.ret_n
+            return 0.0
+
+        def z(role: str) -> float:
+            for s in syms.values():
+                if s.role == role:
+                    return s.zscore
+            return 0.0
+
+        # Warm-up guard — until the required core has data, return UNKNOWN.
+        present_roles = {s.role for s in syms.values() if s.has_data}
+        if not REQUIRED_ROLES.issubset(present_roles):
+            return IntlRegime.UNKNOWN, {
+                "warming_up": True,
+                "missing_roles": sorted(REQUIRED_ROLES - present_roles),
+            }
+
+        efa = ret("equity_dev_exus")
+        eem = ret("equity_em")
+        veu = ret("equity_world_exus")
+        uup = ret("fx_usd")
+        fxy = ret("fx_jpy")
+        tlt = ret("rates_long")
+        ief = ret("rates_mid")
+        hyg = ret("credit_hy_us")
+        emb = ret("credit_em_sov")
+        gld = ret("comm_gold")
+
+        uup_z = z("fx_usd")
+
+        # Dispersion across regional equity ETFs
+        region_returns: list[float] = []
+        for role in ("equity_germany", "equity_uk", "equity_japan",
+                      "equity_china",   "equity_india", "equity_brazil"):
+            for s in syms.values():
+                if s.role == role and s.has_data:
+                    region_returns.append(s.ret_n)
+                    break
+        dispersion = (max(region_returns) - min(region_returns)) if len(region_returns) >= 3 else 0.0
+
+        evidence = {
+            "efa_ret_n":    round(efa, 5),
+            "eem_ret_n":    round(eem, 5),
+            "veu_ret_n":    round(veu, 5),
+            "uup_ret_n":    round(uup, 5),
+            "uup_z":        round(uup_z, 3),
+            "fxy_ret_n":    round(fxy, 5),
+            "tlt_ret_n":    round(tlt, 5),
+            "ief_ret_n":    round(ief, 5),
+            "hyg_ret_n":    round(hyg, 5),
+            "emb_ret_n":    round(emb, 5),
+            "gld_ret_n":    round(gld, 5),
+            "dispersion":   round(dispersion, 5),
+        }
+
+        # 1. GLOBAL_STRESS — synchronized selloff
+        if (efa <= self.EQ_DEEP_RED and eem <= self.EQ_DEEP_RED
+                and hyg <= self.CREDIT_DEEP_RED and emb <= self.CREDIT_DEEP_RED
+                and tlt >= self.TLT_BID):
+            return IntlRegime.GLOBAL_STRESS, evidence
+
+        # 2. FLIGHT_TO_QUALITY — bonds bid + equities offered
+        if (tlt >= self.TLT_FIRM_BID and efa <= self.EQ_RED
+                and eem <= self.EQ_RED and fxy >= 0.0):
+            return IntlRegime.FLIGHT_TO_QUALITY, evidence
+
+        # 3. USD_STRESS — dollar shock
+        if (uup_z >= self.UUP_STRESS_Z and uup >= self.UUP_FIRM
+                and eem <= self.EQ_RED and emb <= self.CREDIT_RED):
+            return IntlRegime.USD_STRESS, evidence
+
+        # 4. GLOBAL_DECOUPLE — regional dispersion
+        if dispersion >= self.DISPERSION_THRESH:
+            return IntlRegime.GLOBAL_DECOUPLE, evidence
+
+        # 5. RECOVERY_RALLY — credit + EM bid while USD soft, but EFA still
+        #    underwater on the buffer (i.e. bouncing off a stress event)
+        if (hyg > 0.0 and eem > 0.0 and uup < 0.0
+                and -0.02 < efa < 0.0):
+            return IntlRegime.RECOVERY_RALLY, evidence
+
+        # 6. US_LEADERSHIP — USD firm + intl lagging, without USD_STRESS
+        if uup >= self.UUP_FIRM and efa <= 0.0 and eem <= 0.0:
+            return IntlRegime.US_LEADERSHIP, evidence
+
+        # 7. Fallthrough
+        return IntlRegime.GLOBAL_RISK_ON, evidence
+
+    # ── Hysteresis ──────────────────────────────────────────────────────────
+
+    def _apply_hysteresis(self, raw: IntlRegime) -> IntlRegime:
+        """Same logic as the local VIX RegimeClassifier:
+        - Immediate de-escalation (lower stress wins right away)
+        - Escalation requires N consecutive consistent reads (no whipsaw on a
+          single spike)
+        """
+        self._history.append(raw)
+        if len(self._history) > self.hysteresis_len * 2:
+            self._history = self._history[-(self.hysteresis_len * 2):]
+
+        last = self._history[-2] if len(self._history) >= 2 else raw
+        raw_rank  = rank(raw)
+        last_rank = rank(last)
+
+        # Special case: leaving UNKNOWN takes one read (we're just warming up)
+        if last == IntlRegime.UNKNOWN:
+            return raw
+
+        # Immediate de-escalation
+        if raw_rank < last_rank:
+            return raw
+
+        # Escalation requires N consecutive readings
+        recent = self._history[-self.hysteresis_len:]
+        if len(recent) == self.hysteresis_len and all(rank(r) >= raw_rank for r in recent):
+            return raw
+
+        return last
+
+
+# ── Tracker daemon ───────────────────────────────────────────────────────────
+
+class IntlRegimeTracker:
+    def __init__(self, *, dry_run: bool = False):
+        self.dry_run = dry_run
+        self.symbols: dict[str, SymbolState] = {
+            sym: SymbolState(symbol=sym, role=role)
+            for sym, _exch, role in UNIVERSE
+        }
+        self.classifier = IntlRegimeClassifier()
+        self.current_regime: IntlRegime = IntlRegime.UNKNOWN
+        self.current_profile: TradingProfile = default_profile_for(IntlRegime.UNKNOWN)
+
+        # UDP publisher socket — non-blocking, fire-and-forget
+        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp.setblocking(False)
+
+        # Sequence number — resumed from disk mirror if present so the brain
+        # can detect rollover after a tracker restart.
+        self.seq = self._resume_seq()
+
+        # Lazy IB import — keeps --self-test runnable without the dep.
+        self.ib = None
+        self.tickers: dict[str, object] = {}
+
+        # Last broadcast timestamp — used for heartbeat re-broadcast cadence
+        self._last_broadcast_ts: float = 0.0
+
+    # ── Boot ────────────────────────────────────────────────────────────────
+
+    def _resume_seq(self) -> int:
+        d = read_mirror()
+        if d and "seq" in d:
+            try:
+                return int(d["seq"]) + 1
+            except (TypeError, ValueError):
+                pass
+        return 1
+
+    async def connect_ib(self) -> None:
+        if self.dry_run:
+            logging.info("[INTL] dry-run mode — skipping IB connection")
+            return
+        from ib_insync import IB  # local import
+        self.ib = IB()
+        await self.ib.connectAsync(IB_HOST, IB_PORT, clientId=CLIENT_ID)
+        # We want delayed-or-live, whichever the account has — type 3 = delayed.
+        # Brain itself uses live (type 1); ETFs are widely subscribed so type 1
+        # is usually fine here too.  Default behaviour is the account's default.
+        logging.info(
+            "[INTL] connected to IB Gateway %s:%s (clientId=%s)",
+            IB_HOST, IB_PORT, CLIENT_ID,
+        )
+
+    async def subscribe(self) -> None:
+        if self.dry_run:
+            return
+        from ib_insync import Stock
+        for sym, exch, role in UNIVERSE:
+            contract = Stock(sym, exch, "USD")
+            try:
+                await self.ib.qualifyContractsAsync(contract)
+                ticker = self.ib.reqMktData(contract, "", False, False)
+                self.tickers[sym] = ticker
+                logging.info("[INTL] subscribed: %-5s (%s)", sym, role)
+            except Exception as e:
+                logging.warning("[INTL] subscribe failed for %s (%s): %s", sym, role, e)
+
+    # ── Pull tick → state ───────────────────────────────────────────────────
+
+    def _pull_prices(self) -> None:
+        if self.dry_run:
+            # Synthetic walk — for offline classifier behaviour testing only.
+            for s in self.symbols.values():
+                base = s.last_px or 100.0
+                drift = random.uniform(-0.0015, 0.0015)
+                s.update(base * (1.0 + drift))
+            return
+
+        for sym, ticker in self.tickers.items():
+            # ib_insync convention: last is filled by trades, midpoint() falls
+            # back to (bid+ask)/2 if last is stale; we prefer midpoint when
+            # available because ETF tape can lag the underlying.
+            px = None
+            try:
+                mid = ticker.midpoint()
+                if mid and mid > 0:
+                    px = float(mid)
+            except Exception:
+                pass
+            if px is None:
+                last = getattr(ticker, "last", None)
+                if last and last > 0:
+                    px = float(last)
+            if px is None:
+                close = getattr(ticker, "close", None)
+                if close and close > 0:
+                    px = float(close)
+            if px is not None:
+                self.symbols[sym].update(px)
+
+    # ── Broadcast ───────────────────────────────────────────────────────────
+
+    def _broadcast(self, regime: IntlRegime, evidence: dict, profile: TradingProfile) -> None:
+        pkt = build_packet(
+            regime=regime, profile=profile, evidence=evidence,
+            seq=self.seq, ts=time.time(),
+        )
+        # 1. UDP push (low-latency, lossy)
+        try:
+            self.udp.sendto(pkt, (PROFILE_UDP_HOST, PROFILE_UDP_PORT))
+        except OSError as e:
+            logging.warning("[INTL] UDP send failed: %s", e)
+        # 2. JSON mirror (durable, recoverable across restarts)
+        try:
+            write_mirror(pkt)
+        except OSError as e:
+            logging.warning("[INTL] JSON mirror write failed: %s", e)
+
+        self._last_broadcast_ts = time.time()
+        self.seq += 1
+
+    # ── Main loop ───────────────────────────────────────────────────────────
+
+    async def run(self) -> None:
+        await self.connect_ib()
+        await self.subscribe()
+
+        # In dry-run, the synthetic walk needs an initial seed:
+        if self.dry_run:
+            for s in self.symbols.values():
+                s.update(100.0)
+
+        logging.info(
+            "[INTL] tracker live — refresh=%.1fs, UDP %s:%d, mirror=%s",
+            REFRESH_SEC, PROFILE_UDP_HOST, PROFILE_UDP_PORT, PROFILE_MIRROR_PATH,
+        )
+
+        try:
+            while True:
+                # Allow ib_insync's background event loop to process the tick.
+                if not self.dry_run and self.ib is not None:
+                    await asyncio.sleep(0)  # yield to the IB event loop
+                self._pull_prices()
+
+                regime, evidence = self.classifier.classify(self.symbols)
+                profile = default_profile_for(regime)
+
+                regime_changed = (regime != self.current_regime)
+                now = time.time()
+                heartbeat_due = (now - self._last_broadcast_ts) >= PROFILE_HEARTBEAT_SEC
+
+                if regime_changed:
+                    logging.info(
+                        "[INTL] REGIME %s → %s  [%s]",
+                        self.current_regime.value, regime.value, describe(regime),
+                    )
+                    self.current_regime = regime
+                    self.current_profile = profile
+                    self._broadcast(regime, evidence, profile)
+                elif heartbeat_due:
+                    # Periodic heartbeat — keeps the brain's stale-tracker
+                    # detector quiet and lets late-joining brains catch up.
+                    self._broadcast(regime, evidence, profile)
+
+                await asyncio.sleep(REFRESH_SEC)
+        finally:
+            try:
+                if self.ib is not None:
+                    self.ib.disconnect()
+            except Exception:
+                pass
+
+
+# ── Synthetic self-test ──────────────────────────────────────────────────────
+
+def _build_scenario(label: str, returns_by_role: dict[str, float]) -> dict[str, SymbolState]:
+    """Build a symbols dict whose .ret_n yields the requested per-role returns.
+
+    Trick: fill the buffer with a flat price, then push a final tick that
+    creates exactly the requested ret_n = (new/old - 1).
+    """
+    syms: dict[str, SymbolState] = {}
+    for sym, _exch, role in UNIVERSE:
+        s = SymbolState(symbol=sym, role=role)
+        old = 100.0
+        # Seed enough samples so zscore/has_data are satisfied
+        for _ in range(20):
+            s.update(old)
+        ret = returns_by_role.get(role, 0.0)
+        s.update(old * (1.0 + ret))
+        syms[sym] = s
+    return syms
+
+
+def run_self_test() -> int:
+    """Walk through each archetypal scenario, classify it, print the profile.
+    Exit 0 if every scenario classifies to its expected regime.
+    """
+    scenarios: list[tuple[str, IntlRegime, dict[str, float]]] = [
+        ("Calm contango world", IntlRegime.GLOBAL_RISK_ON, {
+            "equity_dev_exus": 0.004, "equity_em": 0.006, "fx_usd": -0.001,
+            "rates_long": -0.001, "credit_hy_us": 0.002, "credit_em_sov": 0.001,
+        }),
+        ("Narrow US bull, intl lags", IntlRegime.US_LEADERSHIP, {
+            "equity_dev_exus": -0.003, "equity_em": -0.004, "fx_usd": 0.004,
+            "rates_long": -0.001, "credit_hy_us": 0.0005, "credit_em_sov": -0.001,
+        }),
+        ("Regional decouple", IntlRegime.GLOBAL_DECOUPLE, {
+            "equity_germany": 0.008, "equity_uk": 0.003, "equity_japan": -0.006,
+            "equity_china": -0.011, "equity_india": 0.004, "equity_brazil": -0.002,
+            "equity_dev_exus": -0.001, "equity_em": -0.002, "fx_usd": 0.001,
+            "rates_long": 0.001, "credit_hy_us": 0.0,
+        }),
+        ("Recovery rally off lows", IntlRegime.RECOVERY_RALLY, {
+            "equity_dev_exus": -0.005, "equity_em": 0.006, "fx_usd": -0.003,
+            "credit_hy_us": 0.004, "credit_em_sov": 0.003,
+            "rates_long": -0.001,
+        }),
+        ("USD shock — EM bleeds", IntlRegime.USD_STRESS, {
+            "equity_dev_exus": -0.004, "equity_em": -0.010, "fx_usd": 0.012,
+            "rates_long": 0.001, "credit_hy_us": -0.002, "credit_em_sov": -0.008,
+        }),
+        ("Flight to quality", IntlRegime.FLIGHT_TO_QUALITY, {
+            "equity_dev_exus": -0.008, "equity_em": -0.009, "fx_jpy": 0.005,
+            "rates_long": 0.008, "credit_hy_us": -0.002, "credit_em_sov": -0.003,
+            "fx_usd": 0.002, "comm_gold": 0.006,
+        }),
+        ("Global stress / synchronized selloff", IntlRegime.GLOBAL_STRESS, {
+            "equity_dev_exus": -0.015, "equity_em": -0.018, "fx_usd": 0.004,
+            "rates_long": 0.006, "credit_hy_us": -0.008, "credit_em_sov": -0.012,
+            "fx_jpy": 0.003, "comm_gold": 0.004,
+        }),
+    ]
+
+    print("\nIntl Regime Tracker — synthetic self-test")
+    print("=" * 90)
+    print(f"{'Scenario':<42} {'Expected':<22} {'Got':<22} {'Profile':<20}")
+    print("-" * 90)
+
+    all_ok = True
+    for label, expected, ret_map in scenarios:
+        # Fresh classifier per scenario so hysteresis doesn't carry over
+        clf = IntlRegimeClassifier(hysteresis_len=1)
+        syms = _build_scenario(label, ret_map)
+
+        # First call lifts us out of UNKNOWN, second locks in the result.
+        for _ in range(2):
+            regime, _ev = clf.classify(syms)
+
+        prof = default_profile_for(regime)
+        sides = ",".join(prof.allowed_sides) or "—"
+        trade_tag = "trade=ON " if prof.enable_trading else "trade=OFF"
+        print(
+            f"  {label:<40} {expected.value:<22} {regime.value:<22} "
+            f"sz×{prof.position_size_mult:.2f} [{sides}] {trade_tag}"
+        )
+        if regime != expected:
+            all_ok = False
+
+    print("=" * 90)
+    print("OK" if all_ok else "MISMATCH — review thresholds")
+    return 0 if all_ok else 1
+
+
+# ── Entry point ──────────────────────────────────────────────────────────────
+
+def _setup_logging() -> None:
+    logging.basicConfig(
+        level=os.getenv("INTL_TRACKER_LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)-7s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Athena International Markets Regime Tracker")
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Use synthetic price walk instead of connecting to IB.",
+    )
+    parser.add_argument(
+        "--self-test", action="store_true",
+        help="Run the synthetic scenario walkthrough and exit.",
+    )
+    args = parser.parse_args(argv)
+
+    _setup_logging()
+
+    if args.self_test:
+        return run_self_test()
+
+    tracker = IntlRegimeTracker(dry_run=args.dry_run)
+    try:
+        asyncio.run(tracker.run())
+        return 0
+    except KeyboardInterrupt:
+        logging.info("[INTL] interrupted — exiting")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,78 @@
+
+================================================================================
+                         BACKTEST DRIVER
+================================================================================
+
+Config: 2026-03-01 to 2026-05-06, mode=grid_search, GPU=False
+
+======================================================================
+LOADING DATA
+======================================================================
+
+[5-minute bars]
+  [OK] Loaded VIX 5 mins from cache: vix_5_mins_2026_03_01_to_2026_05_06.parquet
+  [OK] Loaded VX 5 mins from cache: vx_5_mins_2026_03_01_to_2026_05_06.parquet
+  [OK] Loaded SPX 5 mins from cache: spx_5_mins_2026_03_01_to_2026_05_06.parquet
+
+[1-minute bars]
+  [OK] Loaded VIX 1 min from cache: vix_1_min_2026_03_01_to_2026_05_06.parquet
+  [OK] Loaded VX 1 min from cache: vx_1_min_2026_03_01_to_2026_05_06.parquet
+  [OK] Loaded SPX 1 min from cache: spx_1_min_2026_03_01_to_2026_05_06.parquet
+
+[Aligning data by timestamp]
+  5-min bars: 9444 rows (from 2025-11-10 14:30:00+00:00 to 2026-05-06 19:55:00+00:00)
+  1-min bars: 16380 rows (from 2026-03-09 13:30:00+00:00 to 2026-05-06 19:59:00+00:00)
+
+--------------------------------------------------------------------------------
+Running parameter grid search...
+--------------------------------------------------------------------------------
+Testing 2187 parameter combinations...
+
+[OK] Results saved to: backtest_results\grid_search\grid_search_2026-05-19T00-02-06.637322.json
+
+================================================================================
+                            TOP-10 CONFIGURATIONS
+================================================================================
+
+Rank # 1  |  PF:  7.88  | Win:   56.8%  | Trades:  468  | P&L: $11147.76  | Return: 213.60%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=1.50  STOP_LOSS= -0.60  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank # 2  |  PF:  7.84  | Win:   57.0%  | Trades:  467  | P&L: $11147.76  | Return: 213.62%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=0.50  STOP_LOSS= -0.60  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank # 3  |  PF:  7.84  | Win:   57.0%  | Trades:  467  | P&L: $11147.76  | Return: 213.62%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=0.50  STOP_LOSS= -0.60  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank # 4  |  PF:  7.84  | Win:   57.0%  | Trades:  467  | P&L: $11147.76  | Return: 213.62%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=0.50  STOP_LOSS= -0.60  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank # 5  |  PF:  7.84  | Win:   57.0%  | Trades:  467  | P&L: $11147.76  | Return: 213.62%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=1.00  STOP_LOSS= -0.60  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank # 6  |  PF:  7.84  | Win:   57.0%  | Trades:  467  | P&L: $11147.76  | Return: 213.62%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=1.00  STOP_LOSS= -0.60  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank # 7  |  PF:  7.84  | Win:   57.0%  | Trades:  467  | P&L: $11147.76  | Return: 213.62%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=1.00  STOP_LOSS= -0.60  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank # 8  |  PF:  7.85  | Win:   56.8%  | Trades:  468  | P&L: $11143.30  | Return: 213.51%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=1.50  STOP_LOSS= -0.40  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank # 9  |  PF:  7.82  | Win:   57.0%  | Trades:  467  | P&L: $11143.30  | Return: 213.53%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=0.50  STOP_LOSS= -0.40  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+Rank #10  |  PF:  7.82  | Win:   57.0%  | Trades:  467  | P&L: $11143.30  | Return: 213.53%
+         BB_PERIOD=25  BB_STD=1.50  EXIT_TOL=0.50  STOP_LOSS= -0.40  PEAK_GB=0.70
+         ATR_MULT=5.00
+
+================================================================================
+

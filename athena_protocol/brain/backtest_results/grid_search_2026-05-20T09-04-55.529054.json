@@ -1,0 +1,1196 @@
+{
+  "timestamp": "2026-05-20T09:04:55.529494",
+  "total_combinations": 216,
+  "top_10": [
+    {
+      "rank": 1,
+      "score": 21.192966227636433,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.4,
+          "min_entry_premium": 0.0,
+          "max_vvix": 120,
+          "min_term_structure_slope": -0.05,
+          "peak_give_back_frac": 0.3,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 248,
+        "win_rate_pct": 60.483870967741936,
+        "total_pnl": 336.3195771479134,
+        "final_equity": 9840.319577147924,
+        "avg_trade_pnl": 1.3561273272093282,
+        "max_win": 85.3206150535275,
+        "max_loss": -21.628532748006357,
+        "profit_factor": 2.1863614030785237,
+        "avg_hold_seconds": 444.19354838709677
+      }
+    },
+    {
+      "rank": 2,
+      "score": 21.192966227636433,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.6,
+          "min_entry_premium": 0.0,
+          "max_vvix": 120,
+          "min_term_structure_slope": -0.05,
+          "peak_give_back_frac": 0.3,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 248,
+        "win_rate_pct": 60.483870967741936,
+        "total_pnl": 336.3195771479134,
+        "final_equity": 9840.319577147924,
+        "avg_trade_pnl": 1.3561273272093282,
+        "max_win": 85.3206150535275,
+        "max_loss": -21.628532748006357,
+        "profit_factor": 2.1863614030785237,
+        "avg_hold_seconds": 444.19354838709677
+      }
+    },
+    {
+      "rank": 3,
+      "score": 19.796551187009065,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.4,
+          "min_entry_premium": 0.0,
+          "max_vvix": 120,
+          "min_term_structure_slope": -0.05,
+          "peak_give_back_frac": 0.55,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 243,
+        "win_rate_pct": 49.382716049382715,
+        "total_pnl": 230.36912197704265,
+        "final_equity": 9744.36912197705,
+        "avg_trade_pnl": 0.9480210780948257,
+        "max_win": 85.3206150535275,
+        "max_loss": -21.628532748006357,
+        "profit_factor": 2.578160320997954,
+        "avg_hold_seconds": 512.0987654320987
+      }
+    },
+    {
+      "rank": 4,
+      "score": 19.796551187009065,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.6,
+          "min_entry_premium": 0.0,
+          "max_vvix": 120,
+          "min_term_structure_slope": -0.05,
+          "peak_give_back_frac": 0.55,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 243,
+        "win_rate_pct": 49.382716049382715,
+        "total_pnl": 230.36912197704265,
+        "final_equity": 9744.36912197705,
+        "avg_trade_pnl": 0.9480210780948257,
+        "max_win": 85.3206150535275,
+        "max_loss": -21.628532748006357,
+        "profit_factor": 2.578160320997954,
+        "avg_hold_seconds": 512.0987654320987
+      }
+    },
+    {
+      "rank": 5,
+      "score": 19.4896359014106,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.4,
+          "min_entry_premium": 0.0,
+          "max_vvix": 120,
+          "min_term_structure_slope": -0.05,
+          "peak_give_back_frac": 0.7,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 239,
+        "win_rate_pct": 39.74895397489539,
+        "total_pnl": 172.24465652384114,
+        "final_equity": 9694.244656523839,
+        "avg_trade_pnl": 0.7206889394302977,
+        "max_win": 85.3206150535275,
+        "max_loss": -21.628532748006357,
+        "profit_factor": 3.214522139400256,
+        "avg_hold_seconds": 544.2677824267782
+      }
+    },
+    {
+      "rank": 6,
+      "score": 19.4896359014106,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.6,
+          "min_entry_premium": 0.0,
+          "max_vvix": 120,
+          "min_term_structure_slope": -0.05,
+          "peak_give_back_frac": 0.7,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 239,
+        "win_rate_pct": 39.74895397489539,
+        "total_pnl": 172.24465652384114,
+        "final_equity": 9694.244656523839,
+        "avg_trade_pnl": 0.7206889394302977,
+        "max_win": 85.3206150535275,
+        "max_loss": -21.628532748006357,
+        "profit_factor": 3.214522139400256,
+        "avg_hold_seconds": 544.2677824267782
+      }
+    },
+    {
+      "rank": 7,
+      "score": 17.67205522634446,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.4,
+          "min_entry_premium": 0.0,
+          "max_vvix": 100,
+          "min_term_structure_slope": -0.05,
+          "peak_give_back_frac": 0.55,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 167,
+        "win_rate_pct": 47.90419161676647,
+        "total_pnl": 140.79789563332633,
+        "final_equity": 9806.797895633328,
+        "avg_trade_pnl": 0.8431011714570439,
+        "max_win": 32.542944670103324,
+        "max_loss": -19.63127621451246,
+        "profit_factor": 2.8697044998976495,
+        "avg_hold_seconds": 586.7065868263473
+      }
+    },
+    {
+      "rank": 8,
+      "score": 17.67205522634446,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.4,
+          "min_entry_premium": 0.0,
+          "max_vvix": 100,
+          "min_term_structure_slope": 0.0,
+          "peak_give_back_frac": 0.55,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 167,
+        "win_rate_pct": 47.90419161676647,
+        "total_pnl": 140.79789563332633,
+        "final_equity": 9806.797895633328,
+        "avg_trade_pnl": 0.8431011714570439,
+        "max_win": 32.542944670103324,
+        "max_loss": -19.63127621451246,
+        "profit_factor": 2.8697044998976495,
+        "avg_hold_seconds": 586.7065868263473
+      }
+    },
+    {
+      "rank": 9,
+      "score": 17.67205522634446,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.6,
+          "min_entry_premium": 0.0,
+          "max_vvix": 100,
+          "min_term_structure_slope": -0.05,
+          "peak_give_back_frac": 0.55,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 167,
+        "win_rate_pct": 47.90419161676647,
+        "total_pnl": 140.79789563332633,
+        "final_equity": 9806.797895633328,
+        "avg_trade_pnl": 0.8431011714570439,
+        "max_win": 32.542944670103324,
+        "max_loss": -19.63127621451246,
+        "profit_factor": 2.8697044998976495,
+        "avg_hold_seconds": 586.7065868263473
+      }
+    },
+    {
+      "rank": 10,
+      "score": 17.67205522634446,
+      "config": {
+        "vix_params": {
+          "bb_period": 20,
+          "bb_std_multiplier": 1.5,
+          "exit_band_tol": 1.0,
+          "strike_offset": 0,
+          "stop_loss_pct": -0.6,
+          "min_entry_premium": 0.0,
+          "max_vvix": 100,
+          "min_term_structure_slope": 0.0,
+          "peak_give_back_frac": 0.55,
+          "cooldown_sec": 180,
+          "max_concurrent_positions": 1,
+          "position_contracts": 1,
+          "rth_only": false,
+          "flatten_hh": 15,
+          "flatten_mm": 50,
+          "revert_ticks_open": 1,
+          "revert_ticks_eleven": 5,
+          "revert_ticks_midday": 4,
+          "revert_ticks_default": 3,
+          "open_explosive_end_hh": 9,
+          "open_explosive_end_mm": 35,
+          "eleven_spike_start_hh": 10,
+          "eleven_spike_start_mm": 45,
+          "eleven_spike_end_hh": 11,
+          "eleven_spike_end_mm": 30,
+          "midday_end_hh": 14,
+          "midday_end_mm": 0,
+          "mean_revert_grace_bars": 3,
+          "vix_buffer_len": 60,
+          "signal_loop_sec": 5
+        },
+        "chandelier_params": {
+          "use_chandelier": true,
+          "atr_period": 14,
+          "atr_multiplier": 3.5,
+          "dual_atr_enabled": false
+        },
+        "data_start_date": "2026-03-26",
+        "data_end_date": "2026-05-20",
+        "starting_cash": 10000.0,
+        "commission_per_contract": 1.0,
+        "output_dir": "backtest_results",
+        "enable_grid_search": false,
+        "grid_search_ranges": {
+          "bb_period": [
+            15,
+            20,
+            25
+          ],
+          "bb_std_multiplier": [
+            1.5,
+            2.0,
+            2.5
+          ],
+          "exit_band_tol": [
+            0.5,
+            1.0,
+            1.5
+          ],
+          "stop_loss_pct": [
+            -0.2,
+            -0.4,
+            -0.6
+          ],
+          "peak_give_back_frac": [
+            0.3,
+            0.55,
+            0.7
+          ],
+          "revert_ticks_default": [
+            2,
+            3,
+            4
+          ],
+          "atr_multiplier": [
+            2.0,
+            3.5,
+            5.0
+          ],
+          "mean_revert_grace_bars": [
+            0,
+            1,
+            3,
+            5
+          ],
+          "min_entry_premium": [
+            0.0,
+            0.05,
+            0.1
+          ],
+          "max_vvix": [
+            100,
+            120
+          ],
+          "min_term_structure_slope": [
+            -0.05,
+            0.0
+          ]
+        },
+        "use_gpu": false,
+        "description": "VIX mean-reversion backtest"
+      },
+      "metrics": {
+        "total_trades": 167,
+        "win_rate_pct": 47.90419161676647,
+        "total_pnl": 140.79789563332633,
+        "final_equity": 9806.797895633328,
+        "avg_trade_pnl": 0.8431011714570439,
+        "max_win": 32.542944670103324,
+        "max_loss": -19.63127621451246,
+        "profit_factor": 2.8697044998976495,
+        "avg_hold_seconds": 586.7065868263473
+      }
+    }
+  ]
+}

@@ -79,6 +79,14 @@ class VixMeanRevertParams:
     rth_only: bool = False
     """Restrict trading to RTH (9:30-16:00 ET) only. Default: False (24/5 extended hours)."""
 
+    session_filter: str = "all"
+    """Restrict entries to a specific trading session (ET):
+      'all'    — no restriction (default)
+      'london' — 03:00–09:15 (London RTH overlapping VIX pre-market)
+      'rth'    — 09:30–15:55 (US regular trading hours)
+      'eth'    — everything outside RTH (overnight + London)
+    """
+
     flatten_hh: int = 15
     """Hour to force-close all positions (ET). Default: 15 (3:50 PM)."""
 

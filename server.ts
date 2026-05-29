@@ -21,6 +21,7 @@ const execFileAsync = promisify(execFile);
 const legacyManualWatchlistPath = path.join(process.cwd(), 'athena_protocol', 'manual_watchlist.json');
 const operatorOverridesPath = path.join(process.cwd(), 'athena_protocol', 'operator_overrides.json');
 const stopStackScriptPath = path.join(process.cwd(), 'stop_athena_stack.bat');
+const portaPottyPath = path.join(process.cwd(), 'athena_protocol', 'porta_potty.json');
 
 app.use(cors());
 app.use(express.json());
@@ -643,6 +644,67 @@ app.post('/api/control/end-all', async (_req, res) => {
   } catch (e: any) {
     console.error('End-all control error:', e);
     res.status(500).json({ error: e.message || 'Failed to end Athena processes.' });
+  }
+});
+
+app.get('/api/porta-potty', async (_req, res) => {
+  try {
+    const raw = await fs.readFile(portaPottyPath, 'utf-8');
+    res.setHeader('Content-Type', 'application/json');
+    res.send(raw);
+  } catch (e: any) {
+    if (e.code === 'ENOENT') {
+      return res.json({ timestamp: 0, total_bags: 0, items: [] });
+    }
+    console.error('Porta potty load error:', e);
+    res.status(500).json({ error: e.message || 'Failed to load porta potty data.' });
+  }
+});
+
+app.get('/api/warroom', async (_req, res) => {
+  try {
+    const warroomPath = path.join(process.cwd(), 'athena_protocol', 'warroom.json');
+    let brainData: any = {};
+    try {
+      const raw = await fs.readFile(warroomPath, 'utf-8');
+      brainData = JSON.parse(raw);
+    } catch {
+      // file might not exist yet
+    }
+    
+    // Fetch quotes for the ticker strip
+    const symbols = ['^VIX', '^SPX', 'SPY', 'TQQQ'];
+    const quotes = await Promise.all(symbols.map(async sym => {
+       try {
+         const q = await yahooFinance.quote(sym);
+         return {
+           symbol: sym.replace('^', ''),
+           price: q.regularMarketPrice || 0,
+           prev_close: q.regularMarketPreviousClose || 0,
+           change: q.regularMarketChange || 0,
+           change_pct: q.regularMarketChangePercent || 0,
+           high: q.regularMarketDayHigh || 0,
+           low: q.regularMarketDayLow || 0,
+         };
+       } catch { return null; }
+    }));
+    
+    res.json({
+      tickers: quotes.filter(q => q !== null),
+      brain: brainData.brain || {
+        connected: false,
+        session_mode: 'NEUTRAL',
+        vix_now: 0, prior_day_low: 0, prior_day_close: 0,
+        morning_spike_fired: false, afternoon_spike_fired: false, eod_put_fired: false,
+        active_signals: [], signal_log: []
+      },
+      synth: brainData.synth || {
+        synthetic_vix: 0, real_vix: 0, delta: 0, strikes_t1: 0, strikes_t2: 0, gpu_us: 0, last_update: 0
+      },
+      timestamp: Date.now() / 1000
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
   }
 });
 

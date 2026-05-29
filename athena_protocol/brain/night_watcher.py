@@ -38,7 +38,11 @@ EST = pytz.timezone("US/Eastern")
 class NightWatchBrain:
     def __init__(self):
         self.ib = IB()
-        self.es_contract = Future("ES", "202506", "CME")
+        # Front-month ES contract. Quarterly expiries: Mar/Jun/Sep/Dec, 3rd Friday.
+        # Override at runtime with ATHENA_NIGHT_ES_CONTRACT=YYYYMM if you want a
+        # specific expiry; otherwise pick the next quarterly that hasn't expired.
+        _es_expiry = os.getenv("ATHENA_NIGHT_ES_CONTRACT", "202606")
+        self.es_contract = Future("ES", _es_expiry, "CME")
         self.position = 0 
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.flattened_for_morning = False
@@ -46,7 +50,7 @@ class NightWatchBrain:
     async def connect(self):
         print(f"[NIGHT WATCH] Dialing IB Gateway on {IB_HOST}:{IB_PORT} (Client {IB_CLIENT_ID})...")
         await self.ib.connectAsync(IB_HOST, IB_PORT, clientId=IB_CLIENT_ID, timeout=10)
-        self.ib.qualifyContracts(self.es_contract)
+        await self.ib.qualifyContractsAsync(self.es_contract)
         print("[NIGHT WATCH] Online. The Night is Dark and Full of Terrors.")
 
     def send_order(self, action: str, price: float):

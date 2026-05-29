@@ -325,11 +325,18 @@ class SyntheticVixEngine:
         print(f"[SYNTH VIX] SPX spot ~ {spx_spot:.0f}  Setting up chain...")
 
         spx = Index("SPX", "CBOE")
-        await self.ib.qualifyContractsAsync(spx)
+        qualified = await self.ib.qualifyContractsAsync(spx)
+        spx_con_id = spx.conId if qualified and spx.conId else 0
+        print(f"[SYNTH VIX] SPX conId={spx_con_id}")
 
-        chains = await self.ib.reqSecDefOptParamsAsync("SPX", "", "IND", 0)
+        # Pass the real conId (not 0) — otherwise IB Gateway returns Error 321
+        chains = await self.ib.reqSecDefOptParamsAsync("SPX", "", "IND", spx_con_id)
         if not chains:
-            print("[SYNTH VIX] ERROR: No SPX option chain returned.")
+            # Fallback: try SPXW exchange explicitly
+            chains = await self.ib.reqSecDefOptParamsAsync("SPXW", "SPXW", "IND", spx_con_id)
+        if not chains:
+            print("[SYNTH VIX] ERROR: No SPX option chain returned. "
+                  "Check paper account has CBOE Index Options market data subscription.")
             return
 
         chain = next((c for c in chains if c.exchange == "SPXW" or c.exchange == "CBOE"), chains[0])
@@ -379,8 +386,15 @@ class SyntheticVixEngine:
     async def _subscribe_option(self, expiry: str, strike: float, right: str):
         """Subscribe to one SPX option and wire quote updates."""
         try:
-            opt = Option("SPX", expiry, strike, right, "SPXW")
+            # Use SMART routing for qualification — hardcoding SPXW causes
+            # Error 200 "Invalid destination" on paper accounts and some live configs.
+            # IB resolves the actual exchange (CBOE/SPXW) from SMART automatically.
+            opt = Option("SPX", expiry, strike, right, "SMART")
             qualified = await self.ib.qualifyContractsAsync(opt)
+            if not qualified:
+                # Fallback: try CBOE exchange directly
+                opt = Option("SPX", expiry, strike, right, "CBOE")
+                qualified = await self.ib.qualifyContractsAsync(opt)
             if not qualified:
                 return
             contract = qualified[0]
@@ -391,12 +405,16 @@ class SyntheticVixEngine:
             self.quotes[expiry][(right, strike)] = q
             self._tickers[contract.conId] = (ticker, q)
 
-            # Wire live updates
-            def on_ticker(t):
-                if t.conId == contract.conId:
-                    q.bid = float(t.bid) if t.bid and t.bid > 0 else q.bid
-                    q.ask = float(t.ask) if t.ask and t.ask > 0 else q.ask
-                    q.last_update = time.time()
+            # Wire live updates — Ticker has no .conId; use ticker.contract.conId
+            target_id = contract.conId
+            def on_ticker(t, _cid=target_id):
+                try:
+                    if t.contract and t.contract.conId == _cid:
+                        q.bid = float(t.bid) if t.bid and not math.isnan(t.bid) and t.bid > 0 else q.bid
+                        q.ask = float(t.ask) if t.ask and not math.isnan(t.ask) and t.ask > 0 else q.ask
+                        q.last_update = time.time()
+                except Exception:
+                    pass
 
             ticker.updateEvent += on_ticker
 

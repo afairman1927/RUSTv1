@@ -574,7 +574,7 @@ mod tests {
         ).unwrap();
 
         // Simulate order sent
-        bidder.order_sent(&entry_id, "alpaca-order-123".into());
+        bidder.order_sent(&entry_id, "ibkr-order-123".into());
 
         // Simulate fill
         let action = bidder.order_filled(&entry_id, 1.01, 1);

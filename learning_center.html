@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Athena Learning Center</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #070c14; --surface: #0d1520; --border: #1a2840;
+    --accent: #00d4ff; --accent2: #7c3aed; --green: #10b981;
+    --red: #f43f5e; --yellow: #f59e0b; --text: #e2e8f0; --muted: #64748b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; padding: 24px; }
+  h1 { font-size: 1.6rem; color: var(--accent); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 4px; }
+  .subtitle { color: var(--muted); font-size: 0.85rem; margin-bottom: 28px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 24px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-bottom: 24px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 24px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+  .card h2 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); margin-bottom: 8px; }
+  .big-num { font-size: 2rem; font-weight: 700; line-height: 1; }
+  .green { color: var(--green); } .red { color: var(--red); } .yellow { color: var(--yellow); } .accent { color: var(--accent); }
+  .chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 24px; }
+  .chart-card h3 { font-size: 0.9rem; font-weight: 600; margin-bottom: 14px; color: var(--accent); }
+  canvas { max-height: 240px; }
+  .rec-list { display: flex; flex-direction: column; gap: 12px; margin-bottom: 24px; }
+  .rec { border-radius: 8px; padding: 14px 18px; border-left: 4px solid; }
+  .rec.critical { background: #2d0d14; border-color: var(--red); }
+  .rec.opportunity { background: #0d2d1a; border-color: var(--green); }
+  .rec.info { background: #1a1a0d; border-color: var(--yellow); }
+  .rec.signal { background: #0d1a2d; border-color: var(--accent); }
+  .rec h4 { font-size: 0.9rem; font-weight: 600; margin-bottom: 4px; }
+  .rec p { font-size: 0.82rem; color: #94a3b8; line-height: 1.5; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
+  th { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--muted); font-weight: 500; text-transform: uppercase; font-size: 0.72rem; letter-spacing: 0.08em; }
+  td { padding: 8px 12px; border-bottom: 1px solid #111d2e; }
+  tr:hover td { background: #0d1a2d; }
+  .trend-badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+  .badge-rising { background: #2d0d14; color: var(--red); }
+  .badge-falling { background: #0d2d1a; color: var(--green); }
+  .badge-flat { background: #1a1a2d; color: var(--muted); }
+  .badge-unknown { background: #1a1a2d; color: var(--muted); }
+  .section-header { font-size: 1rem; font-weight: 600; color: var(--accent); margin: 28px 0 14px; text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .generated { color: var(--muted); font-size: 0.75rem; margin-top: 32px; text-align: center; }
+</style>
+</head>
+<body>
+<h1>⚡ Athena Learning Center</h1>
+<p class="subtitle">Trade intelligence from 2026-05-07 → 2026-05-13 &nbsp;·&nbsp; 114 trades analysed &nbsp;·&nbsp; Generated 2026-05-14 15:02</p>
+
+<div class="section-header">Performance Overview</div>
+<div class="grid-4">
+  <div class="card">
+    <h2>Total P&amp;L (premium)</h2>
+    <div class="big-num red">-0.8499</div>
+    <div style="font-size:0.75rem;color:var(--muted);margin-top:6px">per-contract units</div>
+  </div>
+  <div class="card">
+    <h2>Win Rate</h2>
+    <div class="big-num red">21.1%</div>
+    <div style="font-size:0.75rem;color:var(--muted);margin-top:6px">24W / 90L of 114</div>
+  </div>
+  <div class="card">
+    <h2>Avg Win / Avg Loss</h2>
+    <div style="font-size:1.3rem;font-weight:700">
+      <span class="green">+0.0054</span> / <span class="red">-0.0109</span>
+    </div>
+    <div style="font-size:0.75rem;color:var(--muted);margin-top:6px">reward:risk = 0.50</div>
+  </div>
+  <div class="card">
+    <h2>Natural Reversion Exits</h2>
+    <div class="big-num accent">41</div>
+    <div style="font-size:0.75rem;color:var(--muted);margin-top:6px">71 forced flatten exits (62%)</div>
+  </div>
+</div>
+
+<div class="section-header">Strategy Recommendations</div>
+<div class="rec-list" id="recs"></div>
+
+<div class="section-header">Cumulative P&amp;L</div>
+<div class="chart-card">
+  <h3>Equity Curve — running premium P&amp;L per trade</h3>
+  <canvas id="cumChart"></canvas>
+</div>
+
+<div class="section-header">Entry Signal Quality</div>
+<div class="grid-2">
+  <div class="chart-card" style="margin-bottom:0">
+    <h3>Win Rate &amp; Avg P&amp;L by Z-Score Bucket</h3>
+    <canvas id="zChart"></canvas>
+  </div>
+  <div class="chart-card" style="margin-bottom:0">
+    <h3>Exit Reason Breakdown</h3>
+    <canvas id="exitChart"></canvas>
+  </div>
+</div>
+
+<div class="section-header" style="margin-top:24px">VIX Trend Intelligence</div>
+<div class="grid-2">
+  <div class="chart-card" style="margin-bottom:0">
+    <h3>VIX Entry Level vs Trade P&amp;L</h3>
+    <canvas id="vixPnlChart"></canvas>
+  </div>
+  <div class="chart-card" style="margin-bottom:0">
+    <h3>PUT vs CALL Performance by VIX Trend</h3>
+    <canvas id="trendChart"></canvas>
+  </div>
+</div>
+
+<div class="section-header" style="margin-top:24px">Detailed Breakdown Tables</div>
+<div class="grid-2">
+  <div class="card">
+    <h2>Z-Score Entry Analysis</h2>
+    <div class="table-wrap">
+      <table id="zTable"></table>
+    </div>
+  </div>
+  <div class="card">
+    <h2>VIX Level Buckets</h2>
+    <div class="table-wrap">
+      <table id="vixTable"></table>
+    </div>
+  </div>
+</div>
+<div class="grid-2" style="margin-top:14px">
+  <div class="card">
+    <h2>PUT vs CALL Side Analysis</h2>
+    <div class="table-wrap">
+      <table id="sideTable"></table>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Hold Time vs Performance</h2>
+    <div class="table-wrap">
+      <table id="holdTable"></table>
+    </div>
+  </div>
+</div>
+
+<div class="section-header" style="margin-top:24px">VIX Trend × Side Cross-tab</div>
+<div class="card">
+  <h2>How each side performs when VIX macro trend is rising / falling / flat</h2>
+  <div class="table-wrap" style="margin-top:10px">
+    <table id="trendTable"></table>
+  </div>
+</div>
+
+<div class="section-header" style="margin-top:24px">Individual Trade Log</div>
+<div class="card">
+  <div class="table-wrap">
+    <table id="tradeLog"></table>
+  </div>
+</div>
+
+<p class="generated">Athena Learning Center · 2026-05-14 15:02</p>
+
+<script>
+const DATA = {"n": 114, "total_pnl": -0.8499, "win_rate": 21.1, "wins": 24, "losses": 90, "avg_pnl": -0.00746, "avg_win": 0.00542, "avg_loss": -0.01089, "sharpe": -0.252, "flatten_count": 71, "reversion_count": 41, "exit_reasons": {"confirmed reversion (2/2 ticks)": 34, "EOD flatten (OTM dump)": 70, "held to expiration (ITM)": 1, "peak give-back dVIX peak=0.040 now=0.000": 1, "confirmed reversion (5/5 ticks)": 7, "peak give-back dVIX peak=0.030 now=0.010": 1}, "puts_n": 57, "calls_n": 57, "puts_wr": 21.1, "calls_wr": 21.1, "puts_avg": -0.0071, "calls_avg": -0.00781, "z_buckets": {"2.0-2.5\u03c3": {"n": 60, "win_rate": 18.3, "avg_pnl": -0.00823, "sharpe": -0.255}, "2.5-3.0\u03c3": {"n": 31, "win_rate": 29.0, "avg_pnl": -0.00869, "sharpe": -0.297}, "3.0\u03c3+": {"n": 23, "win_rate": 17.4, "avg_pnl": -0.00378, "sharpe": -0.167}}, "vix_buckets": {"15-18": {"n": 105, "win_rate": 22.9, "avg_pnl": 0.00085}, "18-20": {"n": 9, "win_rate": 0.0, "avg_pnl": -0.10432}}, "trend_table": {"PUT_flat": {"n": 54, "win_rate": 22.2, "avg_pnl": -0.00447}, "CALL_flat": {"n": 54, "win_rate": 22.2, "avg_pnl": -0.00259}, "PUT_falling": {"n": 1, "win_rate": 0.0, "avg_pnl": 0.0}, "CALL_rising": {"n": 3, "win_rate": 0.0, "avg_pnl": -0.10189}, "PUT_rising": {"n": 2, "win_rate": 0.0, "avg_pnl": -0.08157}}, "session_table": {"legacy": {"n": 105, "win_rate": 22.9, "avg_pnl": 0.00085}, "RTH": {"n": 9, "win_rate": 0.0, "avg_pnl": -0.10432}}, "hold_buckets": {"<2min": {"n": 102, "win_rate": 23.5, "avg_pnl": -0.00345}, "2-5min": {"n": 11, "win_rate": 0.0, "avg_pnl": -0.02982}, "5-15min": {"n": 1, "win_rate": 0.0, "avg_pnl": -0.17004}}, "cum_pnl": [-0.00468, -2e-05, -0.01588, -0.00547, -0.0003, 0.00447, 0.00447, 0.0092, 0.0092, 0.01393, 0.01918, 0.01399, 0.01914, 0.01914, 0.02393, 0.02913, 0.0343, 0.03946, 0.04461, 0.03439, 0.03946, 0.04432, 0.04916, 0.04405, 0.04913, 0.04913, 0.05906, 0.06404, 0.06899, 0.074, 0.074, 0.07897, 0.08393, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, 0.08896, -0.02782, -0.12181, -0.22672, -0.31152, -0.38985, -0.49664, -0.59843, -0.76847, -0.8499], "pnl_series": [-0.00468, 0.00466, -0.01586, 0.01041, 0.00517, 0.00477, 0.0, 0.00473, 0.0, 0.00473, 0.00525, -0.00519, 0.00516, 0.0, 0.00479, 0.00519, 0.00517, 0.00516, 0.00516, -0.01022, 0.00506, 0.00486, 0.00484, -0.00512, 0.00508, 0.0, 0.00993, 0.00498, 0.00496, 0.005, 0.0, 0.00498, 0.00496, 0.00502, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.11678, -0.09399, -0.10491, -0.08481, -0.07833, -0.10679, -0.10179, -0.17004, -0.08142], "vix_series": [17.51, 17.53, 17.51, 17.44, 17.43, 17.47, 17.48, 17.49, 17.48, 17.49, 17.47, 17.45, 17.42, 17.44, 17.46, 17.44, 17.43, 17.42, 17.42, 17.41, 17.37, 17.42, 17.43, 17.41, 17.38, 17.37, 17.37, 17.36, 17.37, 17.34, 17.33, 17.36, 17.37, 17.35, 17.34, 17.31, 17.34, 17.32, 17.26, 17.21, 17.25, 17.27, 17.2, 17.18, 17.17, 17.18, 17.18, 17.14, 17.17, 17.14, 17.11, 17.12, 17.12, 17.08, 17.13, 17.16, 17.21, 17.23, 17.21, 17.2, 17.24, 17.18, 17.21, 17.24, 17.22, 17.26, 17.31, 17.37, 17.4, 17.46, 17.53, 17.46, 17.32, 17.29, 17.35, 17.39, 17.38, 17.43, 17.37, 17.32, 17.43, 17.35, 17.47, 17.4, 17.35, 17.45, 17.38, 17.18, 17.11, 17.18, 17.36, 17.24, 17.23, 17.29, 17.24, 17.32, 17.33, 17.31, 17.3, 17.25, 17.15, 17.16, 17.25, 17.03, 17.11, 18.31, 18.17, 18.08, 18.15, 18.18, 18.12, 18.15, 18.12, 18.07], "z_series": [4.084, 3.841, 2.523, 7.391, 2.165, 2.081, 2.613, 2.677, 2.765, 5.34, 2.2, 2.316, 2.171, 2.617, 3.592, 2.827, 2.2, 2.641, 2.093, 2.641, 2.37, 2.621, 2.557, 2.613, 2.575, 2.229, 2.093, 2.677, 2.256, 2.785, 2.402, 2.138, 2.142, 2.625, 3.143, 2.066, 7.617, 2.094, 2.12, 2.191, 2.012, 2.039, 2.152, 2.253, 2.167, 2.402, 2.028, 3.277, 2.557, 2.832, 2.064, 2.518, 2.562, 2.05, 2.433, 2.456, 2.079, 3.193, 2.888, 3.566, 2.968, 2.23, 2.385, 2.106, 2.271, 2.095, 2.455, 2.06, 2.042, 2.108, 5.494, 5.179, 2.117, 2.166, 2.813, 2.946, 2.045, 2.01, 2.283, 2.594, 3.034, 3.26, 3.188, 2.226, 3.32, 3.068, 2.056, 7.617, 2.241, 4.064, 2.6, 4.932, 2.043, 2.776, 2.468, 5.961, 2.821, 2.016, 2.115, 2.151, 2.794, 2.03, 4.077, 2.233, 2.06, 2.687, 2.245, 2.436, 2.8, 2.255, 3.196, 2.02, 2.164, 2.986], "held_series": [2.59, 0.58, 3.43, 1.42, 0.33, 1.17, 2.17, 0.58, 2.59, 1.34, 0.84, 3.59, 0.33, 1.92, 1.84, 0.84, 0.58, 0.33, 0.58, 3.76, 0.84, 0.33, 0.33, 2.59, 1.34, 2.42, 1.25, 1.84, 0.58, 1.34, 1.84, 0.33, 1.34, 0.58, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.5, 1.84, 0.75, 1.0, 2.09, 2.09, 2.59, 5.09, 1.34], "side_series": ["PUT", "PUT", "CALL", "CALL", "CALL", "PUT", "PUT", "PUT", "CALL", "PUT", "CALL", "CALL", "CALL", "PUT", "PUT", "CALL", "CALL", "CALL", "CALL", "CALL", "CALL", "PUT", "PUT", "CALL", "CALL", "CALL", "PUT", "PUT", "PUT", "CALL", "CALL", "PUT", "PUT", "CALL", "CALL", "PUT", "PUT", "PUT", "CALL", "CALL", "PUT", "CALL", "CALL", "CALL", "CALL", "PUT", "PUT", "CALL", "PUT", "CALL", "CALL", "CALL", "CALL", "CALL", "PUT", "PUT", "PUT", "PUT", "CALL", "CALL", "PUT", "CALL", "PUT", "PUT", "CALL", "PUT", "PUT", "PUT", "PUT", "PUT", "PUT", "CALL", "CALL", "CALL", "PUT", "PUT", "CALL", "PUT", "CALL", "CALL", "PUT", "CALL", "PUT", "CALL", "PUT", "PUT", "CALL", "CALL", "PUT", "PUT", "PUT", "CALL", "PUT", "PUT", "CALL", "PUT", "PUT", "CALL", "CALL", "CALL", "CALL", "PUT", "PUT", "CALL", "PUT", "PUT", "CALL", "CALL", "PUT", "PUT", "CALL", "PUT", "CALL", "PUT"], "ts_series": ["2026-05-07 06:45", "2026-05-07 06:50", "2026-05-07 06:53", "2026-05-07 07:00", "2026-05-07 07:05", "2026-05-07 07:08", "2026-05-07 07:12", "2026-05-07 07:15", "2026-05-07 07:23", "2026-05-07 07:29", "2026-05-07 07:33", "2026-05-07 07:36", "2026-05-07 07:41", "2026-05-07 07:44", "2026-05-07 07:48", "2026-05-07 07:52", "2026-05-07 07:55", "2026-05-07 07:59", "2026-05-07 08:02", "2026-05-07 08:05", "2026-05-07 08:10", "2026-05-07 08:19", "2026-05-07 08:23", "2026-05-07 08:26", "2026-05-07 08:30", "2026-05-07 08:34", "2026-05-07 08:41", "2026-05-07 08:48", "2026-05-07 08:51", "2026-05-07 08:55", "2026-05-07 08:58", "2026-05-07 09:02", "2026-05-07 09:07", "2026-05-07 09:12", "2026-05-07 09:15", "2026-05-07 09:21", "2026-05-07 09:31", "2026-05-07 09:36", "2026-05-07 09:41", "2026-05-07 09:44", "2026-05-07 09:48", "2026-05-07 09:53", "2026-05-07 09:57", "2026-05-07 10:02", "2026-05-07 10:06", "2026-05-07 10:11", "2026-05-07 10:15", "2026-05-07 10:21", "2026-05-07 10:30", "2026-05-07 10:37", "2026-05-07 10:41", "2026-05-07 10:46", "2026-05-07 10:52", "2026-05-07 10:55", "2026-05-07 10:58", "2026-05-07 11:01", "2026-05-07 11:04", "2026-05-07 11:11", "2026-05-07 11:17", "2026-05-07 11:22", "2026-05-07 11:27", "2026-05-07 11:30", "2026-05-07 11:34", "2026-05-07 11:40", "2026-05-07 11:43", "2026-05-07 11:48", "2026-05-07 11:58", "2026-05-07 12:01", "2026-05-07 12:05", "2026-05-07 12:11", "2026-05-07 12:15", "2026-05-07 12:23", "2026-05-07 12:28", "2026-05-07 12:33", "2026-05-07 12:38", "2026-05-07 12:49", "2026-05-07 12:54", "2026-05-07 12:57", "2026-05-07 13:04", "2026-05-07 13:08", "2026-05-07 13:19", "2026-05-07 13:22", "2026-05-07 13:26", "2026-05-07 13:36", "2026-05-07 13:43", "2026-05-07 13:50", "2026-05-07 13:55", "2026-05-07 14:29", "2026-05-07 14:37", "2026-05-07 14:44", "2026-05-07 14:48", "2026-05-07 14:55", "2026-05-07 15:02", "2026-05-07 15:07", "2026-05-07 15:12", "2026-05-07 15:18", "2026-05-07 15:24", "2026-05-07 15:27", "2026-05-07 15:31", "2026-05-07 15:36", "2026-05-07 15:43", "2026-05-07 15:48", "2026-05-07 15:57", "2026-05-07 16:02", "2026-05-07 16:12", "2026-05-13 09:46", "2026-05-13 09:54", "2026-05-13 09:59", "2026-05-13 10:04", "2026-05-13 10:08", "2026-05-13 10:13", "2026-05-13 10:17", "2026-05-13 10:21", "2026-05-13 10:32"], "reason_series": ["confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "confirmed reversion (2/2 ticks)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "held to expiration (ITM)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "EOD flatten (OTM dump)", "peak give-back dVIX peak=0.040 now=0.000", "confirmed reversion (5/5 ticks)", "peak give-back dVIX peak=0.030 now=0.010", "confirmed reversion (5/5 ticks)", "confirmed reversion (5/5 ticks)", "confirmed reversion (5/5 ticks)", "confirmed reversion (5/5 ticks)", "confirmed reversion (5/5 ticks)", "confirmed reversion (5/5 ticks)"], "trend_signal": "FLAT", "trend_rec": "VIX is moving sideways. Both PUT and CALL entries have similar edge. Focus on z-score strength and VVIX for confirmation.", "recommendations": [{"severity": "critical", "title": "71/114 trades exited by EOD flatten (62%)", "detail": "Most positions never got to resolve naturally. The 9:13 AM flatten window is killing trades that entered during ETH. Consider: (1) tighten exit_band_tol from 1.0 \u2192 0.6 to exit faster before flatten, (2) restrict ETH entries to after 7:00 AM so positions have time to work before 9:13, (3) or disable ETH trading entirely until you have more RTH data."}, {"severity": "opportunity", "title": "Z-score 3.0\u03c3+ outperforms \u2014 consider raising entry threshold", "detail": "Entries at 3.0\u03c3+ show 17.4% win rate and -0.0038 avg P&L. Lower z-score entries drag the average down. Try setting bb_std_multiplier to 2.3 or higher to filter out weak signals."}, {"severity": "info", "title": "Avg spread cost: $0.107 (9.5% of premium)", "detail": "VIX options are ATM \u2014 spread is approximately 10% of premium. This is the minimum friction cost per trade. To overcome it you need mean reversion of at least 0.1\u03c3 to break even. Focus on high z-score entries only."}, {"severity": "signal", "title": "Current VIX macro trend: FLAT", "detail": "VIX is moving sideways. Both PUT and CALL entries have similar edge. Focus on z-score strength and VVIX for confirmation."}], "avg_spread": 0.1069, "spread_trades_n": 9, "date_range": "2026-05-07 \u2192 2026-05-13"};
+
+// ── Recs ────────────────────────────────────────────────────────────────────
+const recEl = document.getElementById('recs');
+DATA.recommendations.forEach(r => {
+  const d = document.createElement('div');
+  d.className = 'rec ' + r.severity;
+  d.innerHTML = `<h4>${r.title}</h4><p>${r.detail}</p>`;
+  recEl.appendChild(d);
+});
+
+// ── Chart helpers ────────────────────────────────────────────────────────────
+Chart.defaults.color = '#64748b';
+Chart.defaults.borderColor = '#1a2840';
+const C = (id, cfg) => new Chart(document.getElementById(id), cfg);
+
+// ── Cumulative P&L chart ─────────────────────────────────────────────────────
+C('cumChart', {
+  type: 'line',
+  data: {
+    labels: DATA.ts_series,
+    datasets: [{
+      label: 'Cumulative P&L',
+      data: DATA.cum_pnl,
+      borderColor: '#00d4ff',
+      backgroundColor: 'rgba(0,212,255,0.06)',
+      fill: true,
+      tension: 0.3,
+      pointRadius: 2,
+      pointHoverRadius: 5,
+    }, {
+      label: 'Zero line',
+      data: DATA.cum_pnl.map(() => 0),
+      borderColor: '#1a2840',
+      borderDash: [4, 4],
+      pointRadius: 0,
+    }]
+  },
+  options: {
+    responsive: true,
+    plugins: { legend: { display: false }, tooltip: {
+      callbacks: { label: ctx => ` ${ctx.dataset.label}: ${ctx.parsed.y.toFixed(4)}` }
+    }},
+    scales: {
+      x: { ticks: { maxTicksLimit: 12, maxRotation: 45 } },
+      y: { ticks: { callback: v => v.toFixed(3) } }
+    }
+  }
+});
+
+// ── Z-score chart ────────────────────────────────────────────────────────────
+const zLabels = Object.keys(DATA.z_buckets);
+C('zChart', {
+  type: 'bar',
+  data: {
+    labels: zLabels,
+    datasets: [
+      { label: 'Win Rate %', data: zLabels.map(k => DATA.z_buckets[k].win_rate), backgroundColor: 'rgba(16,185,129,0.6)', yAxisID: 'y' },
+      { label: 'Avg P&L', data: zLabels.map(k => DATA.z_buckets[k].avg_pnl * 1000), backgroundColor: 'rgba(0,212,255,0.6)', yAxisID: 'y2' },
+    ]
+  },
+  options: {
+    responsive: true,
+    plugins: { legend: { labels: { color: '#94a3b8' } } },
+    scales: {
+      y:  { position: 'left',  title: { display: true, text: 'Win %' } },
+      y2: { position: 'right', title: { display: true, text: 'Avg P&L (×1000)' }, grid: { drawOnChartArea: false } }
+    }
+  }
+});
+
+// ── Exit reason donut ────────────────────────────────────────────────────────
+const exitKeys = Object.keys(DATA.exit_reasons);
+C('exitChart', {
+  type: 'doughnut',
+  data: {
+    labels: exitKeys,
+    datasets: [{ data: exitKeys.map(k => DATA.exit_reasons[k]),
+      backgroundColor: ['#f43f5e','#f59e0b','#10b981','#00d4ff','#7c3aed','#64748b'],
+    }]
+  },
+  options: { responsive: true, plugins: { legend: { position: 'right', labels: { color: '#94a3b8', font: { size: 10 } } } } }
+});
+
+// ── VIX vs PnL scatter ───────────────────────────────────────────────────────
+C('vixPnlChart', {
+  type: 'scatter',
+  data: {
+    datasets: [
+      { label: 'PUTs', data: DATA.vix_series.map((v,i) => DATA.side_series[i]==='PUT' ? {x:v, y:DATA.pnl_series[i]} : null).filter(Boolean),
+         backgroundColor: 'rgba(244,63,94,0.55)', pointRadius: 4 },
+      { label: 'CALLs', data: DATA.vix_series.map((v,i) => DATA.side_series[i]==='CALL' ? {x:v, y:DATA.pnl_series[i]} : null).filter(Boolean),
+         backgroundColor: 'rgba(0,212,255,0.55)', pointRadius: 4 },
+    ]
+  },
+  options: {
+    responsive: true,
+    plugins: { legend: { labels: { color: '#94a3b8' } } },
+    scales: {
+      x: { title: { display: true, text: 'VIX at Entry' } },
+      y: { title: { display: true, text: 'Premium P&L' } }
+    }
+  }
+});
+
+// ── Trend x Side bar ─────────────────────────────────────────────────────────
+const trendKeys = ['PUT_rising','PUT_falling','PUT_flat','CALL_rising','CALL_falling','CALL_flat']
+  .filter(k => DATA.trend_table[k]);
+C('trendChart', {
+  type: 'bar',
+  data: {
+    labels: trendKeys,
+    datasets: [
+      { label: 'Win Rate %', data: trendKeys.map(k => (DATA.trend_table[k]||{}).win_rate || 0), backgroundColor: 'rgba(16,185,129,0.6)' },
+      { label: 'Avg P&L ×1000', data: trendKeys.map(k => ((DATA.trend_table[k]||{}).avg_pnl || 0) * 1000), backgroundColor: 'rgba(124,58,237,0.6)' },
+    ]
+  },
+  options: {
+    responsive: true,
+    plugins: { legend: { labels: { color: '#94a3b8' } } },
+    scales: { x: { ticks: { maxRotation: 30 } } }
+  }
+});
+
+// ── Table helper ─────────────────────────────────────────────────────────────
+function makeTable(id, headers, rows) {
+  const t = document.getElementById(id);
+  const thead = t.createTHead();
+  const hr = thead.insertRow();
+  headers.forEach(h => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
+  const tbody = t.createTBody();
+  rows.forEach(r => {
+    const row = tbody.insertRow();
+    r.forEach(cell => {
+      const td = row.insertCell();
+      if (typeof cell === 'object' && cell.html) td.innerHTML = cell.html;
+      else td.textContent = cell;
+    });
+  });
+}
+
+// Z table
+makeTable('zTable', ['Z-Score', 'Trades', 'Win Rate', 'Avg P&L', 'Sharpe'],
+  Object.entries(DATA.z_buckets).map(([k,v]) => [k, v.n, v.win_rate+'%', (v.avg_pnl*100).toFixed(3), v.sharpe])
+);
+
+// VIX bucket table
+makeTable('vixTable', ['VIX Level', 'Trades', 'Win Rate', 'Avg P&L'],
+  Object.entries(DATA.vix_buckets).map(([k,v]) => [k, v.n, v.win_rate+'%', (v.avg_pnl*100).toFixed(3)])
+);
+
+// Side table
+makeTable('sideTable', ['Side', 'Trades', 'Win Rate', 'Avg P&L'],
+  [['PUT', DATA.puts_n, DATA.puts_wr+'%', (DATA.puts_avg*100).toFixed(3)],
+   ['CALL', DATA.calls_n, DATA.calls_wr+'%', (DATA.calls_avg*100).toFixed(3)]]
+);
+
+// Hold time table
+makeTable('holdTable', ['Hold Time', 'Trades', 'Win Rate', 'Avg P&L'],
+  Object.entries(DATA.hold_buckets).map(([k,v]) => [k, v.n, v.win_rate+'%', (v.avg_pnl*100).toFixed(3)])
+);
+
+// Trend cross-tab
+const trendRows = Object.entries(DATA.trend_table).map(([k,v]) => {
+  const [side, trend] = k.split('_');
+  const badge = `<span class="trend-badge badge-${trend}">${trend}</span>`;
+  return [{html: side}, {html: badge}, v.n, v.win_rate+'%', (v.avg_pnl*100).toFixed(3)];
+});
+makeTable('trendTable', ['Side', 'VIX Trend', 'Trades', 'Win Rate', 'Avg P&L'], trendRows);
+
+// Trade log
+const logRows = DATA.ts_series.map((ts,i) => [
+  ts,
+  DATA.side_series[i],
+  DATA.vix_series[i].toFixed(2),
+  DATA.z_series[i].toFixed(2),
+  DATA.held_series[i].toFixed(1)+'m',
+  (DATA.pnl_series[i]*100).toFixed(3),
+  DATA.reason_series[i].substring(0,30)
+]);
+makeTable('tradeLog',
+  ['Timestamp','Side','Entry VIX','|Z|','Held','P&L (×100)','Exit Reason'],
+  logRows
+);
+</script>
+</body>
+</html>

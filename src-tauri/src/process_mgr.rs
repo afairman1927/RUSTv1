@@ -69,7 +69,7 @@ impl ProcessManager {
         .await
     }
 
-    /// Start the brain (live Alpaca engine) Python process.
+    /// Start the brain (live IBKR engine) Python process.
     pub async fn start_brain(&self) -> Result<(), String> {
         self.start_python_process("brain", &self.config.brain_script_path, &[])
             .await
@@ -86,8 +86,17 @@ impl ProcessManager {
         };
 
         if let Some(mut child) = child {
-            let _ = child.kill().await;
-            log::info!("[PROC] Killed process '{}'", name);
+            if let Some(pid) = child.id() {
+                // Windows-specific: Terminate the entire process tree to free UDP sockets
+                #[cfg(target_os = "windows")]
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .output();
+                
+                // Fallback / standard kill
+                let _ = child.kill().await;
+            }
+            log::info!("[PROC] Killed process '{}' and flushed sockets.", name);
         }
 
         {
@@ -207,6 +216,8 @@ impl ProcessManager {
                     name: name.to_string(),
                     status,
                 });
+
+                // Auto-Restart logic requires taking ownership of child.wait(), skipping for now.
 
                 log::info!("[PROC] '{}' started with PID {}", name, pid);
                 Ok(())

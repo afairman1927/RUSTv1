@@ -6,8 +6,6 @@ use std::env;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AthenaConfig {
     // ── Broker Selection ────────────────────────────────────
-    /// Which broker to use for execution: "alpaca" (default) or "ib"
-    pub broker: String,
     /// When true, orders execute automatically. When false, signals log but don't trade.
     pub auto_execute: bool,
 
@@ -16,13 +14,8 @@ pub struct AthenaConfig {
     pub ib_port: u16,
     pub ib_client_id: i32,
     pub ib_paper: bool,
-
-    // ── Alpaca (default broker + data feed) ─────────────────
-    pub alpaca_api_key: String,
-    pub alpaca_secret_key: String,
-    pub alpaca_data_feed: String,
-    pub alpaca_paper: bool,
-    pub alpaca_endpoint: String,
+    pub ib_adaptive_priority: String,
+    pub ib_default_exchange: String,
 
     // ── UDP Bridge ──────────────────────────────────────────
     pub udp_ip: String,
@@ -93,6 +86,12 @@ pub struct AthenaConfig {
     pub python_path: String,
     pub brain_script_path: String,
     pub screener_script_path: String,
+
+    // ── Global Market Expansion ─────────────────────────────
+    /// List of exchanges to monitor (e.g., ["CBOE", "NYSE", "EUREX"]).
+    pub active_exchanges: Vec<String>,
+    /// When true, allow trading outside of US Regular Trading Hours.
+    pub global_trading_enabled: bool,
 }
 
 impl AthenaConfig {
@@ -102,7 +101,6 @@ impl AthenaConfig {
 
         Self {
             // Broker selection
-            broker: env::var("ATHENA_BROKER").unwrap_or_else(|_| "alpaca".into()).to_lowercase(),
             auto_execute: env::var("ATHENA_AUTO_EXECUTE")
                 .unwrap_or_else(|_| "false".into())
                 .to_lowercase()
@@ -126,19 +124,8 @@ impl AthenaConfig {
                 .trim()
                 .parse()
                 .unwrap_or(true),
-
-            // Alpaca
-            alpaca_api_key: env::var("ALPACA_API_KEY").unwrap_or_default(),
-            alpaca_secret_key: env::var("ALPACA_SECRET_KEY").unwrap_or_default(),
-            alpaca_data_feed: env::var("ALPACA_DATA_FEED").unwrap_or_else(|_| "opra".into()),
-            alpaca_paper: env::var("ALPACA_PAPER")
-                .unwrap_or_else(|_| "true".into())
-                .to_lowercase()
-                .trim()
-                .parse()
-                .unwrap_or(true),
-            alpaca_endpoint: env::var("ALPACA_ENDPOINT")
-                .unwrap_or_else(|_| "https://paper-api.alpaca.markets".into()),
+            ib_adaptive_priority: env::var("IB_ADAPTIVE_PRIORITY").unwrap_or_else(|_| "Normal".into()),
+            ib_default_exchange: env::var("IB_DEFAULT_EXCHANGE").unwrap_or_else(|_| "SMART".into()),
 
             // UDP
             udp_ip: env::var("ATHENA_UDP_IP").unwrap_or_else(|_| "127.0.0.1".into()),
@@ -279,11 +266,24 @@ impl AthenaConfig {
             // Python
             python_path: env::var("PYTHON_PATH").unwrap_or_else(|_| "python".into()),
             brain_script_path: env::var("ATHENA_BRAIN_SCRIPT").unwrap_or_else(|_| {
-                "athena_protocol/brain/live_alpaca_engine.py".into()
+                "athena_protocol/brain/sector_breath_trader.py".into()
             }),
             screener_script_path: env::var("ATHENA_SCREENER_SCRIPT").unwrap_or_else(|_| {
                 "athena_protocol/brain/sector_volatility_screener.py".into()
             }),
+
+            // Global Market Expansion
+            active_exchanges: env::var("ATHENA_ACTIVE_EXCHANGES")
+                .unwrap_or_else(|_| "CBOE,NYSE,NASDAQ,EUREX,HKFE,ASX,TSE".into())
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .collect(),
+            global_trading_enabled: env::var("ATHENA_GLOBAL_TRADING")
+                .unwrap_or_else(|_| "true".into())
+                .to_lowercase()
+                .trim()
+                .parse()
+                .unwrap_or(true),
         }
     }
 
@@ -295,13 +295,4 @@ impl AthenaConfig {
         (hour, minute)
     }
 
-    /// Whether we're using Alpaca as the broker.
-    pub fn is_alpaca(&self) -> bool {
-        self.broker == "alpaca"
-    }
-
-    /// Whether we're using IB as the broker.
-    pub fn is_ib(&self) -> bool {
-        self.broker == "ib"
-    }
 }

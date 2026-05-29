@@ -458,6 +458,20 @@ def run_backtest(
         if not in_window:
             should_enter = False
 
+        # Gate: session filter — restrict entries to configured trading window
+        if should_enter and config.vix_params.session_filter != "all":
+            ts_et_entry = timestamp_to_et(ts_utc)
+            t = ts_et_entry.time()
+            if config.vix_params.session_filter == "london":
+                if not (dtime(3, 0) <= t < dtime(9, 15)):
+                    should_enter = False
+            elif config.vix_params.session_filter == "rth":
+                if not (dtime(9, 30) <= t < dtime(15, 55)):
+                    should_enter = False
+            elif config.vix_params.session_filter == "eth":
+                if dtime(9, 30) <= t < dtime(15, 55):
+                    should_enter = False
+
         # Gate: explosive vol-of-vol regime — don't fade VIX when VVIX is extreme
         if should_enter and vvix > config.vix_params.max_vvix:
             should_enter = False
@@ -513,7 +527,10 @@ def run_backtest(
                 if len(ts_rows) > 0 and "Trailing_Stop" in ts_rows.columns:
                     spx_at_entry = ts_rows[0, "close"]
                     stop_at_entry = ts_rows[0, "Trailing_Stop"]
-                    chandelier_below_at_entry[new_pos_id] = (spx_at_entry < stop_at_entry)
+                    if spx_at_entry is not None and stop_at_entry is not None:
+                        chandelier_below_at_entry[new_pos_id] = (spx_at_entry < stop_at_entry)
+                    else:
+                        chandelier_below_at_entry[new_pos_id] = False
                 else:
                     chandelier_below_at_entry[new_pos_id] = False
 
@@ -610,7 +627,7 @@ def run_backtest(
                         ).sort("timestamp", descending=True)
                         if len(trailing_stop_rows) > 0 and "Trailing_Stop" in trailing_stop_rows.columns:
                             trailing_stop = trailing_stop_rows[0, "Trailing_Stop"]
-                            if spx_close < trailing_stop:
+                            if spx_close is not None and trailing_stop is not None and spx_close < trailing_stop:
                                 fired.append((ExitReason.CHANDELIER, exit_premium))
 
                 if fired:

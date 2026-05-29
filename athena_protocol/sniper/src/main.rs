@@ -61,49 +61,92 @@ async fn main() -> io::Result<()> {
         None
     };
 
-    // ── Bind UDP socket ────────────────────────────────────────────────────────
+    // ── Bind UDP socket with resilience loop ────────────────────────────────────
     let bind_addr = format!("127.0.0.1:{}", UDP_PORT);
-    let sock = UdpSocket::bind(&bind_addr).await?;
-    println!("👂  Listening for Brain signals on {} …\n", bind_addr);
-
-    let mut buf = [0u8; 1024];
+    let mut retry_count = 0;
+    let mut retry_delay_ms = 100u64;
 
     loop {
-        let (len, addr) = sock.recv_from(&mut buf).await?;
-        let msg = String::from_utf8_lossy(&buf[..len]).trim().to_string();
-        if msg.is_empty() { continue; }
+        match UdpSocket::bind(&bind_addr).await {
+            Ok(sock) => {
+                println!("👂  Listening for Brain signals on {} …\n", bind_addr);
+                signal_receive_loop(&sock, &ibkr_client, &mode).await;
+                // If signal loop ends (shouldn't in normal operation), rebind
+                println!("[SNIPER] Signal loop ended, attempting to rebind socket...");
+                retry_count = 0;
+                retry_delay_ms = 100;
+            }
+            Err(e) => {
+                retry_count += 1;
+                eprintln!("[SNIPER] 🔴 Failed to bind socket: {} (attempt {})", e, retry_count);
+                eprintln!("         Retrying in {}ms...", retry_delay_ms);
 
-        println!("[SNIPER] ⚡  Signal from {:?} → {}", addr, msg);
+                tokio::time::sleep(tokio::time::Duration::from_millis(retry_delay_ms)).await;
 
-        // Format: ACTION,OSI_SYMBOL,LIMIT_PRICE,CONFIDENCE,TIMESTAMP
-        //   e.g.  BUY,VIX   260521P00020000,1.35,1.0,1716123456.789
-        let parts: Vec<&str> = msg.splitn(5, ',').collect();
-        if parts.len() < 4 {
-            println!("   -> ⚠️   Malformed signal — skipping.\n");
-            continue;
+                // Exponential backoff: cap at 30 seconds between retries
+                retry_delay_ms = std::cmp::min(retry_delay_ms * 2, 30000);
+            }
         }
+    }
+}
 
-        let action      = parts[0].trim().to_uppercase();
-        let symbol      = parts[1].trim().to_string();
-        let limit_price: f64 = parts[2].trim().parse().unwrap_or(0.0);
-        let confidence: f64  = parts[3].trim().parse().unwrap_or(0.0);
+// ─── Signal Receive Loop (resilient to transient errors) ─────────────────────
+async fn signal_receive_loop(sock: &UdpSocket, ibkr_client: &Option<Arc<Client>>, mode: &BrokerMode) {
+    let mut buf = [0u8; 1024];
+    let mut consecutive_errors = 0;
 
-        println!("   -> Action     : {}", action);
-        println!("   -> Symbol     : {}", symbol);
-        println!("   -> Limit      : ${:.4}", limit_price);
-        println!("   -> Confidence : {:.3}", confidence);
+    loop {
+        match sock.recv_from(&mut buf).await {
+            Ok((len, addr)) => {
+                consecutive_errors = 0;  // Reset error counter on success
+                let msg = String::from_utf8_lossy(&buf[..len]).trim().to_string();
+                if msg.is_empty() { continue; }
 
-        match mode {
-            BrokerMode::Ibkr => {
-                if let Some(ref client) = ibkr_client {
-                    let client_ref = Arc::clone(client);
-                    tokio::spawn(async move {
-                        execute_ibkr(client_ref, action, symbol, limit_price, DEFAULT_QTY).await;
-                    });
+                println!("[SNIPER] ⚡  Signal from {:?} → {}", addr, msg);
+
+                // Format: ACTION,OSI_SYMBOL,LIMIT_PRICE,CONFIDENCE,TIMESTAMP
+                //   e.g.  BUY,VIX   260521P00020000,1.35,1.0,1716123456.789
+                let parts: Vec<&str> = msg.splitn(5, ',').collect();
+                if parts.len() < 4 {
+                    println!("   -> ⚠️   Malformed signal — skipping.\n");
+                    continue;
+                }
+
+                let action      = parts[0].trim().to_uppercase();
+                let symbol      = parts[1].trim().to_string();
+                let limit_price: f64 = parts[2].trim().parse().unwrap_or(0.0);
+                let confidence: f64  = parts[3].trim().parse().unwrap_or(0.0);
+
+                println!("   -> Action     : {}", action);
+                println!("   -> Symbol     : {}", symbol);
+                println!("   -> Limit      : ${:.4}", limit_price);
+                println!("   -> Confidence : {:.3}", confidence);
+
+                match mode {
+                    BrokerMode::Ibkr => {
+                        if let Some(ref client) = ibkr_client {
+                            let client_ref = Arc::clone(client);
+                            tokio::spawn(async move {
+                                execute_ibkr(client_ref, action, symbol, limit_price, DEFAULT_QTY).await;
+                            });
+                        }
+                    }
+                    BrokerMode::Public => {
+                        println!("   -> [INFO] BROKER=PUBLIC set — stop this and run public_sniper.py.\n");
+                    }
                 }
             }
-            BrokerMode::Public => {
-                println!("   -> [INFO] BROKER=PUBLIC set — stop this and run public_sniper.py.\n");
+            Err(e) => {
+                consecutive_errors += 1;
+                eprintln!("[SNIPER] 🟠 Receive error: {} (error #{} in a row)", e, consecutive_errors);
+
+                // If we're getting hammered with errors, back off briefly
+                if consecutive_errors > 5 {
+                    eprintln!("[SNIPER] Too many consecutive errors, brief backoff...");
+                    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                    consecutive_errors = 0;  // Reset after backoff
+                }
+                // Continue listening — don't give up!
             }
         }
     }

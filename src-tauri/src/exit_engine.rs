@@ -198,17 +198,13 @@ mod tests {
 
     fn test_config() -> AthenaConfig {
         AthenaConfig {
-            broker: "alpaca".into(),
             auto_execute: false,
             ib_host: "127.0.0.1".into(),
             ib_port: 4002,
             ib_client_id: 100,
             ib_paper: true,
-            alpaca_api_key: "".into(),
-            alpaca_secret_key: "".into(),
-            alpaca_data_feed: "opra".into(),
-            alpaca_paper: true,
-            alpaca_endpoint: "https://paper-api.alpaca.markets".into(),
+            ib_adaptive_priority: "Normal".into(),
+            ib_default_exchange: "SMART".into(),
             udp_ip: "127.0.0.1".into(),
             udp_port: 5005,
             min_spread_pct: 0.05,

@@ -540,6 +540,30 @@ def align_dataframes(
     return vix_aligned, spx_aligned
 
 
+def align_dataframes_vix_spine(
+    vix_df: pl.DataFrame, spx_df: pl.DataFrame
+) -> Tuple[pl.DataFrame, pl.DataFrame]:
+    """
+    Align using VIX as the timestamp spine.
+    Used for 1-min data where VIX has pre-market bars but SPX does not.
+    SPX values will be null for pre-market rows — Chandelier handles this gracefully.
+    """
+    vix_df = _normalize_ts_tz(vix_df)
+    spx_df = _normalize_ts_tz(spx_df)
+
+    vix_ts = vix_df.select("timestamp").sort("timestamp")
+
+    spx_aligned = vix_ts.join_asof(
+        spx_df.sort("timestamp"),
+        left_on="timestamp",
+        right_on="timestamp",
+        strategy="forward",
+    )
+    vix_aligned = vix_df.sort("timestamp")
+
+    return vix_aligned, spx_aligned
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Load Data (Main Entry Point)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -605,9 +629,12 @@ async def load_all_data(
         spx_5min = spx_5min.filter(pl.col("timestamp") >= onemin_start)
 
     # ── Align to common timestamp spine ───────────────────────────────────────
+    # Both 5-min and 1-min use VIX as spine — VIX has pre-market bars (3:00-9:15 ET)
+    # but SPX does not. SPX values will be null/forward-filled for pre-market rows;
+    # Chandelier and regime gates handle missing SPX data gracefully.
     print("\n[Aligning timestamps]")
-    vix_5min_a, spx_5min_a = align_dataframes(vix_5min, spx_5min)
-    vix_1min_a, spx_1min_a = align_dataframes(vix_1min, spx_1min)
+    vix_5min_a, spx_5min_a = align_dataframes_vix_spine(vix_5min, spx_5min)
+    vix_1min_a, spx_1min_a = align_dataframes_vix_spine(vix_1min, spx_1min)
 
     print(
         f"  Effective window: {vix_1min_a['timestamp'].min()} "

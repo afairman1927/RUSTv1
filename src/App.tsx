@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ExecutionPanel from './ExecutionPanel';
+import WarRoom from './WarRoom';
+import PortaPotty from './PortaPotty';
 import {
   ResponsiveContainer,
   Area,
@@ -35,7 +37,7 @@ import {
 } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 
-type Mode = 'screener' | 'backtest' | 'live' | 'execution';
+type Mode = 'screener' | 'backtest' | 'live' | 'execution' | 'warroom' | 'portapotty';
 
 type ScreenerSettings = {
   topSectors: number;
@@ -362,13 +364,20 @@ function StatCard({
 }
 
 export default function App() {
-  const [mode, setMode] = useState<Mode>('screener');
+  const [mode, setMode] = useState<Mode>(() => {
+    const saved = localStorage.getItem('athena_active_tab');
+    return (saved as Mode) || 'warroom';
+  });
+
+  // Persist active tab across HMR reloads
+  useEffect(() => { localStorage.setItem('athena_active_tab', mode); }, [mode]);
 
   const [screenerSettings, setScreenerSettings] = useState<ScreenerSettings>(defaultScreenerSettings);
   const [screenerLoading, setScreenerLoading] = useState(false);
   const [screenerResults, setScreenerResults] = useState<ScreenerResult | null>(null);
   const [screenerError, setScreenerError] = useState<string | null>(null);
   const [lastScreenedAt, setLastScreenedAt] = useState<Date | null>(null);
+  const [isAutoScanEnabled, setIsAutoScanEnabled] = useState(true);
   const [operatorOverrides, setOperatorOverrides] = useState<OperatorOverride[]>([]);
   const [overrideDraft, setOverrideDraft] = useState<OverrideDraft>({
     ticker: '',
@@ -469,7 +478,7 @@ export default function App() {
     }
   };
 
-  const runScreener = async (event?: React.FormEvent) => {
+  const runScreener = useCallback(async (event?: React.FormEvent) => {
     event?.preventDefault();
     setScreenerLoading(true);
     setScreenerError(null);
@@ -506,7 +515,19 @@ export default function App() {
     } finally {
       setScreenerLoading(false);
     }
-  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screenerSettings]);
+
+  useEffect(() => {
+    if (!isAutoScanEnabled) return;
+    // Auto-run the screener every 15 minutes — does NOT navigate or hijack focus
+    const interval = setInterval(() => {
+      runScreener();
+    }, 15 * 60 * 1000);
+    return () => clearInterval(interval);
+  // runScreener is stable via useCallback; isAutoScanEnabled is the only real trigger
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAutoScanEnabled]);
 
   const addOperatorOverride = async (event?: React.FormEvent) => {
     event?.preventDefault();
@@ -877,9 +898,11 @@ export default function App() {
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
             <div className="flex items-center gap-2 rounded-2xl border border-stone-800/80 bg-stone-900/70 p-1.5">
               {([
-                ['screener', 'Screener'],
-                ['backtest', 'Backtest'],
-                ['live', 'Live'],
+                ['warroom',   'War Room'],
+                ['screener',  'Screener'],
+                ['portapotty','Porta Potty'],
+                ['backtest',  'Backtest'],
+                ['live',      'Live'],
                 ['execution', 'Execution'],
               ] as Array<[Mode, string]>).map(([value, label]) => (
                 <button
@@ -1130,8 +1153,8 @@ export default function App() {
               />
               <StatCard
                 label="Lead Sector Vol"
-                value={screenerResults ? screenerResults.selected_sector.volatility.toFixed(4) : '0.0000'}
-                hint={screenerResults ? screenerResults.selected_sector.sector_name : 'No sector scored yet'}
+                value={screenerResults?.selected_sector?.volatility ? screenerResults.selected_sector.volatility.toFixed(4) : '0.0000'}
+                hint={screenerResults?.selected_sector?.sector_name ?? 'No sector scored yet'}
                 accent="amber"
               />
               <StatCard
@@ -1785,6 +1808,12 @@ export default function App() {
             </div>
           </div>
         </section>
+        {mode === 'warroom' && (
+          <WarRoom />
+        )}
+        {mode === 'portapotty' && (
+          <PortaPotty />
+        )}
       </main>
     </div>
   );

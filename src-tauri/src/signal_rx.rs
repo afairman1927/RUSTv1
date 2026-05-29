@@ -39,6 +39,8 @@ pub struct TradeSignal {
     pub source: String,
     /// Timestamp
     pub timestamp: f64,
+    /// CatBoost confidence score (0.0–1.0). Optional — defaults to 0.0.
+    pub confidence: f64,
 }
 
 impl TradeSignal {
@@ -97,6 +99,11 @@ impl TradeSignal {
             (limit_price - half_spread, limit_price + half_spread)
         };
 
+        let confidence = parts
+            .get(9)
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0.0);
+
         Ok(TradeSignal {
             action,
             symbol,
@@ -110,6 +117,7 @@ impl TradeSignal {
             ask_size,
             source: "brain".into(),
             timestamp,
+            confidence,
         })
     }
 }

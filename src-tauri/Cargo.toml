@@ -35,6 +35,8 @@ tracing-subscriber = "0.3"
 
 # Time
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.9"
+
 
 # Config
 dotenv = "0.15"
@@ -47,3 +49,7 @@ parking_lot = "0.12"
 
 # HTTP client for Alpaca REST API
 reqwest = { version = "0.12", features = ["json"] }
+tokio-tungstenite = "0.29.0"
+native-tls = "0.2.13"
+futures-util = "0.3.32"
+ibapi = "2.11.0"

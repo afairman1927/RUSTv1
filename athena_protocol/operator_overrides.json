@@ -1,16 +1,6 @@
 {
   "overrides": [
     {
-      "id": "manual-tqqq",
-      "ticker": "TQQQ",
-      "side_bias": "both",
-      "expiry": "",
-      "thesis": "Manual pin for existing positions",
-      "priority": 100,
-      "pinned": true,
-      "lane": "override"
-    },
-    {
       "id": "premarket-1",
       "ticker": "SOXS",
       "side_bias": "both",
@@ -68,6 +58,26 @@
       "thesis": "Premarket scan: vol=113% 2x lev",
       "priority": 85,
       "pinned": true,
+      "lane": "override"
+    },
+    {
+      "id": "override-1777540495484-uuq135",
+      "ticker": "XND",
+      "side_bias": "neutral",
+      "expiry": "ODTE",
+      "thesis": "QQQ Micro Non Leveraged Index Options",
+      "priority": 50,
+      "pinned": true,
+      "lane": "override"
+    },
+    {
+      "id": "manual-tqqq",
+      "ticker": "TQQQ",
+      "side_bias": "both",
+      "expiry": "",
+      "thesis": "Manual pin for existing positions",
+      "priority": 100,
+      "pinned": false,
       "lane": "override"
     }
   ]

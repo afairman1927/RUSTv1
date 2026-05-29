@@ -7,7 +7,6 @@
 ///   Module 1: candle_box + volume_detector + greeks_gate → OPRA Scanner
 ///   Module 2: stealth_bidder → Hidden-intent order placement
 ///   Module 3: exit_engine (upgraded) → Greeks-informed BOX exit scalper
-mod alpaca_executor;
 mod candle_box;
 mod config;
 mod exit_engine;
@@ -16,7 +15,9 @@ mod ib_engine;
 mod pivot_strategy;
 mod position;
 mod process_mgr;
+mod schedule;
 mod signal_rx;
+
 mod stealth_bidder;
 mod volume_detector;
 
@@ -46,8 +47,7 @@ struct AppState {
 async fn connect_ib(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let mut engine = state.engine.lock().await;
     engine.connect_broker().await?;
-    let broker = state.config.broker.to_uppercase();
-    Ok(format!("Connected to {}", broker))
+    Ok("Connected to IBKR".into())
 }
 
 /// Disconnect from the active broker.
@@ -91,14 +91,12 @@ async fn force_exit(state: State<'_, Arc<AppState>>, position_id: String) -> Res
         position::ExitReason::ManualClose,
     );
 
-    // Close on Alpaca
-    if let Some(alpaca) = engine.alpaca_handle() {
+    if let Some((_ib, _)) = engine.ib_sync_handles() {
         let sym = symbol.clone();
+        // Fire empty MKT sell
         tokio::spawn(async move {
-            match alpaca.close_position(&sym).await {
-                Ok(_) => log::info!("[ALPACA] Manual close sent: {}", sym),
-                Err(e) => log::error!("[ALPACA] Manual close failed for {}: {}", sym, e),
-            }
+            log::info!("[IBKR] Manual close trigger for {}", sym);
+            // Will need actual message push here eventually
         });
     }
 
@@ -111,6 +109,20 @@ async fn force_exit_all(state: State<'_, Arc<AppState>>) -> Result<String, Strin
     let engine = state.engine.lock().await;
     engine.force_close_all();
     Ok("All positions liquidated".into())
+}
+
+/// Sync and triage the current IBKR portfolio (the "Porta Potty").
+#[tauri::command]
+async fn sync_portfolio(state: State<'_, Arc<AppState>>) -> Result<Vec<ib_engine::PositionTriage>, String> {
+    let engine = state.engine.lock().await;
+    
+    // In a real implementation, we would request positions from IBKR via the client.
+    // For now, we'll return an empty list or mock data to establish the plumbing.
+    // The actual fetch happens via the ib_client message stream.
+    
+    let mock_positions = vec![]; // This will be populated by the message loop
+    let triage = engine.triage_portfolio(mock_positions).await;
+    Ok(triage)
 }
 
 /// Start the Python brain engine.
@@ -174,9 +186,8 @@ pub fn run() {
     let config = AthenaConfig::from_env();
 
     log::info!(
-        "[APP] Athena starting — broker={} paper={} auto_execute={}",
-        config.broker,
-        if config.is_alpaca() { config.alpaca_paper.to_string() } else { config.ib_paper.to_string() },
+        "[APP] Athena starting — broker=IBKR paper={} auto_execute={}",
+        config.ib_paper,
         config.auto_execute,
     );
 
@@ -225,6 +236,7 @@ pub fn run() {
                         EngineEvent::SignalRejected { .. } => "signal_rejected",
                         EngineEvent::SignalAccepted { .. } => "signal_accepted",
                         EngineEvent::EngineError { .. } => "engine_error",
+                        EngineEvent::PositionTriaged { .. } => "position_triaged",
                     };
                     let _ = engine_handle.emit(event_name, &event);
                 }
@@ -263,21 +275,6 @@ pub fn run() {
                 }
             });
 
-            // Alpaca position sync (every 5 seconds) — updates prices without holding engine lock
-            let sync_engine = engine.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-                    let handles = {
-                        let eng = sync_engine.lock().await;
-                        eng.alpaca_sync_handles()
-                    };
-                    if let Some((alpaca, book)) = handles {
-                        ib_engine::sync_alpaca_positions(&alpaca, &book).await;
-                    }
-                }
-            });
-
             log::info!("[APP] Athena Command Center initialized");
 
             Ok(())
@@ -297,6 +294,7 @@ pub fn run() {
             get_process_status,
             get_config,
             run_exit_cycle,
+            sync_portfolio,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

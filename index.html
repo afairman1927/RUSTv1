@@ -1,11 +1,25 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Athena — Spread-Harvest Control Surface</title>
+    <meta name="theme-color" content="#080b10" />
+    <title>Athena — Execution Control Surface</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   </head>
-  <body>
+  <body class="scanlines">
+    <div id="error-log" style="color:#f43f5e;background:#080b10;z-index:9999;position:absolute;top:0;left:0;width:100vw;height:100vh;display:none;padding:20px;font-family:monospace;white-space:pre-wrap;"></div>
+    <script>
+      window.addEventListener('error', (event) => {
+        document.getElementById('error-log').style.display = 'block';
+        document.getElementById('error-log').innerText += event.error ? event.error.stack : event.message + '\n';
+      });
+      window.addEventListener('unhandledrejection', (event) => {
+        document.getElementById('error-log').style.display = 'block';
+        document.getElementById('error-log').innerText += 'Unhandled Promise Rejection: ' + (event.reason ? event.reason.stack || event.reason : 'Unknown') + '\n';
+      });
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

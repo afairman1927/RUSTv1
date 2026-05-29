@@ -1,51 +1,31 @@
 @echo off
-title Athena Global Execution Stack
-cd /d "%~dp0"
-
-echo =====================================================
-echo   ATHENA TRADING STACK — GLOBAL EXECUTION
-echo   IB Gateway must already be running on port 4002
-echo =====================================================
+title Athena Launcher
+echo Starting Athena Protocol...
 echo.
 
-:: ── 0. Nuke anything still holding ports ──────────
-echo Clearing port 3000 and 5007...
-for /f "tokens=5" %%a in ('netstat -aon ^| findstr /R ":3000 " 2^>nul') do (
-    taskkill /F /PID %%a >nul 2>&1
-)
-for /f "tokens=5" %%a in ('netstat -aon ^| findstr /R ":5007 " 2^>nul') do (
-    taskkill /F /PID %%a >nul 2>&1
-)
-timeout /t 2 /nobreak > nul
+set BRAIN_DIR=%~dp0athena_protocol\brain
+set ROOT_DIR=%~dp0
 
-:: ── 1. VIX Mean Reversion Brain (PRIMARY) ───────────────────────
-::    Trades VIX index options on mean reversion setups. clientId=127.
-echo Starting VIX Mean Reversion Brain...
-start "VIX Brain" /MIN cmd /k "title VIX Brain && python -u athena_protocol\brain\vix_mean_revert_brain.py"
-timeout /t 2 /nobreak > nul
+:: Terminal 1 - VIX Mean Reversion Brain (intraday, clientId 128)
+start "ATHENA VIX BRAIN" cmd /k "cd /d "%BRAIN_DIR%" && python -X utf8 -u vix_mean_revert_brain.py >> brain.log 2>&1"
 
-:: ── 1b. Sector Breath Trader (SECONDARY) ────────────────────────
-::    Trades options on rotational sector ETFs. clientId=126.
-::    Both brains push UDP signals to port 5007; executor differentiates
-::    by contract symbol.
-echo Starting Sector Breath Trader (parallel)...
-start "Sector Brain" /MIN cmd /k "title Sector Brain && python -u athena_protocol\brain\sector_breath_trader.py"
-timeout /t 3 /nobreak > nul
+:: Small delay so IB connections dont clash
+timeout /t 3 /nobreak >nul
 
-:: ── 2. Desktop Tauri GUI & Rust Execution Core ─────────
-echo Starting Rust Execution Engine ^& UI...
-start "Athena Rust Engine" /MIN cmd /k "title Athena Rust Frame && npm run tauri:dev"
+:: Terminal 2 - Synthetic VIX GPU Engine (clientId 125)
+start "SYNTHETIC VIX ENGINE" cmd /k "cd /d "%BRAIN_DIR%" && python synthetic_vix_engine.py"
 
+timeout /t 3 /nobreak >nul
+
+:: Terminal 3 - Overnight Gap Brain (clientId 129)
+::   Runs 3:30 PM - 10:00 AM ET. Safe to leave running 24/7.
+start "ATHENA GAP BRAIN" cmd /k "cd /d "%BRAIN_DIR%" && python vix_overnight_gap.py"
 
 echo.
-echo =====================================================
-echo   Stack is completely live.
-echo   - VIX Brain (PRIMARY) watching VIX/VVIX/VX-front-month for mean-reversion setups
-echo   - Sector Brain (SECONDARY) scanning compliant ETFs for rotational moves
-echo   - War Room UI and Node API are managed by Tauri
-echo   - Ladder-up on winners with 5min cooldown
+echo All three processes launched:
+echo   [128] ATHENA VIX BRAIN     - intraday mean reversion
+echo   [125] SYNTHETIC VIX ENGINE - GPU vol surface
+echo   [129] ATHENA GAP BRAIN     - overnight 9:30 open gap
 echo.
-echo   Closing this window will NOT stop the stack.
-echo   Use the Stop icon inside the app to terminate.
-echo =====================================================
-exit
+echo You can close this window.
+timeout /t 5 /nobreak >nul

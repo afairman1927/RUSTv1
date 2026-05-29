@@ -8,11 +8,33 @@ coverage/
 !.env.example
 
 # Trade confirmations contain account numbers - never commit
-Trade_Confirmation/*.pdf
-Trade_Confirmation/*.png
+Trade_Confirmation/
 
 # Runtime data files
 vix_trades.json
 warroom.json
 __pycache__/
 *.pyc
+
+# Rust build artifacts
+athena_protocol/sniper/target/
+src-tauri/target/
+
+# Frontend build & deps
+athena_protocol/web/frontend/node_modules/
+athena_protocol/web/frontend/dist/
+
+# Large parquet datasets (regenerable from IB)
+athena_protocol/data/backtest_data/*.parquet
+data/backtest_data/*.parquet
+
+# Backup / debug scratch
+*.bak
+athena_protocol/brain/backtest_results_debug/
+
+# Local IDE / agent state
+.claude/
+
+# Incidental screenshots in repo root
+/Screenshot*.png
+/gateway_login.png
