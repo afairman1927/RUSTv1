@@ -2,6 +2,16 @@
 
 Single-page checklist for bringing the stack up clean. Read top to bottom.
 
+## 0. Mode  *(flipped 2026-05-30)*
+
+**The VIX brain is now in LIVE-to-PAPER mode.**
+
+Signals route: `vix_mean_revert_brain.py` → UDP 127.0.0.1:25005 → `athena_sniper.exe` → IB Gateway **paper** account on port **4002**. Real paper fills will appear in IBKR.
+
+The single source of truth is `ENABLE_TRADING = True` in `brain/vix_mean_revert_brain.py` (line ~162). No env override, no separate WATCH_MODE flag — that constant is the gate. The international regime profile's `enable_trading` remains an independent overlay kill switch (engages on `GLOBAL_STRESS` / `UNKNOWN`).
+
+**Hard rule:** the sniper launcher (`START_SNIPER_ASCII.bat`) sets `IB_GATEWAY_PORT=4002`. The source default in `sniper/src/main.rs` is `4001` (LIVE). Do NOT bypass the launcher without explicit signoff to go live.
+
 ## 1. Pre-flight (before 9:00 ET)
 
 | Check | Command / Action | Healthy looks like |
@@ -35,17 +45,38 @@ Start in this exact sequence. Each launcher opens its own window; leave them ope
    ```
    The `Error 200 ... VX, exchange='CFE'` warning is expected fallback (uses spot VIX instead of VX futures).
 
-3. **Night watcher** — `START_NIGHT_WATCH_ASCII.bat` (only if you want ES/MES overnight fades)
+3. **Sniper (execution engine)** — `START_SNIPER_ASCII.bat`  *(NEW — required for LIVE-to-PAPER mode)*
+   Healthy boot lines:
+   ```
+   ATHENA SNIPER  --  LIVE-to-PAPER execution engine
+   IB Gateway   : 127.0.0.1:4002 (paper)
+   Connecting to IB Gateway @ 127.0.0.1:4002 ...
+   Connected to IB Gateway!
+   Listening for Brain signals on 127.0.0.1:25005 ...
+   ```
+   If you see `4001` anywhere in the sniper output, STOP — that is live, not paper. The launcher should be forcing `IB_GATEWAY_PORT=4002`. If you need to rebuild: `cd sniper && cargo build --release` then re-launch.
+
+4. **Night watcher** — `START_NIGHT_WATCH_ASCII.bat` (only if you want ES/MES overnight fades)
    Healthy boot lines:
    ```
    [NIGHT WATCH] Dialing IB Gateway on 127.0.0.1:4002 (Client 121)...
    [NIGHT WATCH] Online. The Night is Dark and Full of Terrors.
    ```
 
-4. **Watchdog** — `START_WATCHDOG_ASCII.bat` (start last)
+5. **Watchdog** — `START_WATCHDOG_ASCII.bat` (start last)
    Healthy boot: console prints `[WATCHDOG] Online. Monitoring 4 processes`. Lockfile `_watchdog.pid` appears at the project root.
 
-5. **API + dashboard** (optional) — `START_ATHENA.bat`. Opens FastAPI on :8000 and React on :5173.
+6. **API + dashboard** (optional) — `START_ATHENA.bat`. Opens FastAPI on :8000 and React on :5173.
+
+## 2a. Execution proof  *(do this around 09:30 ET — first-day-live confirmation)*
+
+Because Monday 2026-06-01 is the first session with the LIVE-to-PAPER flip active, do an explicit execution-proof check after the open:
+
+1. **Sniper window**: confirm `Connected to IB Gateway!` and `Listening for Brain signals on 127.0.0.1:25005 ...` are present, and no `4001` references.
+2. **Brain window**: when the first `[SIGNAL]` line fires (format: `BUY,VIX   YYMMDDP00020000,limit,1.0,ts`), note the time and OSI symbol.
+3. **Sniper window** within ~1 second: should print `⚡  Signal from ...` then `Routing BUY x1 ...` then `Order #N placed`.
+4. **IBKR paper UI**: open the paper account and confirm the corresponding working/filled order matches the OSI symbol and limit price. If the order is in IBKR, the wire is end-to-end live.
+5. If the first signal fires and IBKR shows nothing, STOP all four processes, screenshot the brain + sniper logs, and investigate before re-launching.
 
 ## 3. Verification (within 5 minutes of start)
 
@@ -60,9 +91,13 @@ Get-CimInstance Win32_Process | Where-Object {
         $_.CommandLine -like "*athena_api*"
     )
 } | Select-Object ProcessId, CreationDate, CommandLine | Format-List
+
+# Sniper is Rust, not Python — check separately:
+Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "athena_sniper.exe" } |
+    Select-Object ProcessId, CreationDate, CommandLine | Format-List
 ```
 
-You should see one process per intended launcher.
+You should see one process per intended launcher, plus one `athena_sniper.exe`.
 
 ## 4. What the watchdog will alert on
 
@@ -119,5 +154,6 @@ Friday close (16:00 ET) through Monday open (09:30 ET) is the first natural drou
 |---|---|
 | Watchdog Telegram says intl_regime_tracker DOWN | Re-launch `START_INTL_REGIME_ASCII.bat`. Verify mirror file gets updated within 60s. |
 | Watchdog Telegram says vix_brain DOWN | Re-launch `START_BRAIN_ASCII.bat`. Confirm `[INTL] bootstrapped from mirror: ...` appears. |
+| Sniper window closed / `athena_sniper.exe` missing from Task Manager | Re-launch `START_SNIPER_ASCII.bat`. Confirm `IB Gateway : 127.0.0.1:4002 (paper)` and `Connected to IB Gateway!`. Brain will keep firing UDP — they queue at the kernel until sniper rebinds. |
 | Watchdog itself dies | The lockfile at `_watchdog.pid` will be stale. Re-launch `START_WATCHDOG_ASCII.bat`; it will detect the stale PID and start fresh. |
-| IB Gateway disconnects | Restart Gateway, then re-launch all four brain processes in the order in section 2. |
+| IB Gateway disconnects | Restart Gateway, then re-launch all five processes (tracker, brain, sniper, night watcher, watchdog) in the order in section 2. |

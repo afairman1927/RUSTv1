@@ -34,11 +34,11 @@ Exit rules (whichever fires first):
   - EOD flatten at FLATTEN_HH:FLATTEN_MM ET (cash-settlement convention)
   - Premium loss exceeds STOP_LOSS_PCT (kill bad fades fast)
 
-Trading remains hard-disabled (ENABLE_TRADING=False) until the user verifies
-WOULD-ENTER signals match expectations on real data. Order placement
-(contract qualification, limit-price construction, fill tracking, exit
-submission) is a separate next-build - this iteration provides the
-SIGNAL LAYER only.
+MODE: LIVE-to-PAPER (flipped 2026-05-30 with explicit operator signoff).
+ENABLE_TRADING=True routes signals brain -> UDP 25005 -> sniper -> IB Gateway
+paper account on port 4002. Real paper fills appear in IBKR.  The intl regime
+profile.enable_trading remains an independent overlay kill switch (engages on
+GLOBAL_STRESS / UNKNOWN).
 """
 
 import asyncio
@@ -159,8 +159,8 @@ TREND_SLOPE_THRESHOLD = 0.03  # VIX points per sample; above this = trending
 TREND_WATCH_MIN = 15        # minutes to sit and watch before entering in a trend
 # ─────────────────────────────────────────────────────────────────
 MAX_SPREAD_PCT  = 0.30  # skip option if bid/ask spread > 30% of ask (illiquid)
-ENABLE_TRADING = True  # PAPER TRADING - enabled for live signals
-                        #              fire correctly for at least one session.
+ENABLE_TRADING = True  # LIVE-to-PAPER: signals route to sniper -> IB paper (4002).
+                        # Flipped from WATCH-MODE on 2026-05-30 with operator signoff.
 
 # ─── Flatten times — three distinct windows ───────────────────────
 # Morning ETH  (4:10am → 9:13am)  : flatten before 9:15am ETH close
