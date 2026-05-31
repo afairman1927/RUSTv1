@@ -10,7 +10,7 @@ Signals route: `vix_mean_revert_brain.py` → UDP 127.0.0.1:25005 → `athena_sn
 
 The single source of truth is `ENABLE_TRADING = True` in `brain/vix_mean_revert_brain.py` (line ~162). No env override, no separate WATCH_MODE flag — that constant is the gate. The international regime profile's `enable_trading` remains an independent overlay kill switch (engages on `GLOBAL_STRESS` / `UNKNOWN`).
 
-**Hard rule:** the sniper launcher (`START_SNIPER_ASCII.bat`) sets `IB_GATEWAY_PORT=4002`. The source default in `sniper/src/main.rs` is `4001` (LIVE). Do NOT bypass the launcher without explicit signoff to go live.
+**Hard rule:** safety is layered. The source default in `sniper/src/main.rs` is now `4002` (paper) AND the launcher (`START_SNIPER_ASCII.bat`) also forces `IB_GATEWAY_PORT=4002`. To go live you'd need to either change the source default back to `4001` OR explicitly export `IB_GATEWAY_PORT=4001` before launch. Neither happens accidentally.
 
 ## 1. Pre-flight (before 9:00 ET)
 

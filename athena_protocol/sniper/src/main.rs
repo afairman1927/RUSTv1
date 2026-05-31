@@ -39,7 +39,7 @@ async fn main() -> io::Result<()> {
     // ── IBKR: open a persistent connection to IB Gateway ──────────────────────
     let ibkr_client: Option<Arc<Client>> = if mode == BrokerMode::Ibkr {
         let gw_host = env::var("IB_GATEWAY_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-        let gw_port = env::var("IB_GATEWAY_PORT").unwrap_or_else(|_| "4001".to_string());
+        let gw_port = env::var("IB_GATEWAY_PORT").unwrap_or_else(|_| "4002".to_string());
         let addr    = format!("{}:{}", gw_host.trim(), gw_port.trim());
 
         println!("  Connecting to IB Gateway @ {} …", addr);
