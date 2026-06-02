@@ -65,6 +65,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import os
 import random
 import socket
@@ -75,6 +76,16 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+
+def _is_nan(x) -> bool:
+    """True iff x is a float NaN.  ib_insync returns nan (not None) for
+    unpopulated ticker fields on delayed-data subscriptions, so we have to
+    screen both before doing math."""
+    try:
+        return math.isnan(float(x))
+    except (TypeError, ValueError):
+        return False
 
 # Local import — sits next to this file in /brain/
 from intl_regime_profile import (
@@ -436,11 +447,21 @@ class IntlRegimeTracker:
         from ib_insync import IB  # local import
         self.ib = IB()
         await self.ib.connectAsync(IB_HOST, IB_PORT, clientId=CLIENT_ID)
-        # We want delayed-or-live, whichever the account has — type 3 = delayed.
-        # Brain itself uses live (type 1); ETFs are widely subscribed so type 1
-        # is usually fine here too.  Default behaviour is the account's default.
+        # Force DELAYED-or-LIVE (type 3): when the account has live entitlement
+        # for a symbol the gateway still serves live ticks, but for symbols
+        # without entitlement (international ETFs, indices, etc. on a paper
+        # account) we get 15-minute delayed ticks instead of silently nothing.
+        # That ~15-min lag is irrelevant for cross-asset regime classification.
+        # Previously we left the data type at the gateway default, which on a
+        # paper account meant LIVE-only — and unentitled symbols never produced
+        # last/bid/ask, only the stale prior-day `close`.  That poisoned the
+        # rolling buffer with a constant and pinned every *_ret_n at 0.0.
+        try:
+            self.ib.reqMarketDataType(3)
+        except Exception as e:
+            logging.warning("[INTL] reqMarketDataType(3) failed: %s", e)
         logging.info(
-            "[INTL] connected to IB Gateway %s:%s (clientId=%s)",
+            "[INTL] connected to IB Gateway %s:%s (clientId=%s, mktDataType=3 delayed-or-live)",
             IB_HOST, IB_PORT, CLIENT_ID,
         )
 
@@ -472,24 +493,41 @@ class IntlRegimeTracker:
 
         got_any = False
         for sym, ticker in self.tickers.items():
-            # ib_insync convention: last is filled by trades, midpoint() falls
-            # back to (bid+ask)/2 if last is stale; we prefer midpoint when
-            # available because ETF tape can lag the underlying.
+            # Pull the freshest tradeable price we can find.  Order:
+            #   1. midpoint()           — live (bid+ask)/2 when book is two-sided
+            #   2. last                 — last live trade print
+            #   3. delayedLast          — last delayed trade print (15-min lag)
+            #   4. (delayedBid+delayedAsk)/2 — delayed mid when last is stale
+            #
+            # We deliberately do NOT fall through to `ticker.close` (prior-day
+            # close).  `close` is constant for the entire trading day, so
+            # appending it to the rolling buffer every 10s produces zero-
+            # variance data — every ret_n collapses to 0.0 and the fail-closed
+            # guard fires forever.  Worse, treating `close` as a valid tick
+            # also resets the drought-self-heal timer, so subscriptions never
+            # get re-issued even though no real ticks are arriving.  Better to
+            # see NO price (drought heal will resubscribe) than a frozen one.
             px = None
             try:
                 mid = ticker.midpoint()
-                if mid and mid > 0:
+                if mid and mid > 0 and not _is_nan(mid):
                     px = float(mid)
             except Exception:
                 pass
             if px is None:
                 last = getattr(ticker, "last", None)
-                if last and last > 0:
+                if last and last > 0 and not _is_nan(last):
                     px = float(last)
             if px is None:
-                close = getattr(ticker, "close", None)
-                if close and close > 0:
-                    px = float(close)
+                dlast = getattr(ticker, "delayedLast", None)
+                if dlast and dlast > 0 and not _is_nan(dlast):
+                    px = float(dlast)
+            if px is None:
+                dbid = getattr(ticker, "delayedBid", None)
+                dask = getattr(ticker, "delayedAsk", None)
+                if (dbid and dask and dbid > 0 and dask > 0
+                        and not _is_nan(dbid) and not _is_nan(dask)):
+                    px = float(dbid + dask) / 2.0
             if px is not None:
                 self.symbols[sym].update(px)
                 got_any = True

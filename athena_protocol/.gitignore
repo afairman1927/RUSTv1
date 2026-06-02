@@ -24,6 +24,11 @@ __pycache__/
 *.pyd
 .pytest_cache/
 
+# Ad-hoc one-shot probe / diagnostic scripts and their stdout/err (prefix _)
+_*.py
+_probe.out
+_probe.err
+
 # OS
 Thumbs.db
 .DS_Store
