@@ -59,6 +59,15 @@ DOWN_CONFIRM_CHECKS = 3                # ~3 min before declaring DOWN
 DAILY_HEARTBEAT_TIME = dtime(8, 0)     # 08:00 ET
 HEARTBEAT_WINDOW_SEC = 90              # fire if we land within +/- this window
 
+# Semantic trade-gate watcher: detect "trading blocked even though brain is
+# alive" — e.g. intl regime stuck in UNKNOWN for the whole RTH session.
+INTL_MIRROR_PATH = PROJECT_ROOT / "intl_regime_profile.json"
+GATE_CLOSED_ALERT_AFTER_SEC = 10 * 60          # 10 min of enable_trading=false
+GATE_ACTIVE_WINDOWS_ET = (                     # (start, end) ET windows where we expect trading
+    (dtime(3, 0),  dtime(4, 0)),               # premarket VIX-options open band
+    (dtime(9, 30), dtime(16, 15)),             # RTH + 15 min post-close grace
+)
+
 LOCK_PATH = PROJECT_ROOT / "_watchdog.pid"
 STATE_PATH = PROJECT_ROOT / "_watchdog_state.json"
 
@@ -157,6 +166,9 @@ def load_state() -> dict:
         "down_alerted": {name: False for name in PROCESS_REGISTRY},
         "last_seen": {name: None for name in PROCESS_REGISTRY},
         "last_heartbeat_date": None,
+        # Semantic trade-gate state (added 2026-06-03)
+        "gate_last_enabled_iso": None,    # ISO ts of most recent enable_trading=True
+        "gate_alerted": False,            # have we sent a CLOSED alert for current outage?
     }
 
 
@@ -211,6 +223,94 @@ def fmt_duration(seconds: float) -> str:
     return f"{seconds // 86400}d {(seconds % 86400) // 3600}h"
 
 
+def _in_gate_active_window(now_et: datetime) -> bool:
+    """True if current ET time is inside any window where we expect trading enabled."""
+    # Skip weekends (Sat=5, Sun=6)
+    if now_et.weekday() >= 5:
+        return False
+    t = now_et.time()
+    for start, end in GATE_ACTIVE_WINDOWS_ET:
+        if start <= t <= end:
+            return True
+    return False
+
+
+def _read_intl_mirror() -> dict | None:
+    """Return parsed mirror JSON or None on any failure (never raises)."""
+    try:
+        if not INTL_MIRROR_PATH.exists():
+            return None
+        return json.loads(INTL_MIRROR_PATH.read_text())
+    except Exception:
+        return None
+
+
+def check_trade_gate(state: dict, now_et: datetime) -> None:
+    """Semantic alert: trade gate stuck CLOSED during an active window.
+
+    Reads intl_regime_profile.json and tracks how long enable_trading has been
+    False. Fires a Telegram alert once per outage if gating exceeds
+    GATE_CLOSED_ALERT_AFTER_SEC during an active window. Sends a paired REOPENED
+    alert on the recovery transition.
+    """
+    mirror = _read_intl_mirror()
+    if mirror is None:
+        return  # missing/unparseable — process watcher will handle tracker death
+
+    try:
+        enable_trading = bool(mirror.get("profile", {}).get("enable_trading", False))
+        regime = mirror.get("regime", "?")
+        sides = mirror.get("profile", {}).get("allowed_sides", []) or []
+        degenerate = bool(mirror.get("evidence", {}).get("degenerate", False))
+        warming_up = "warming" in str(mirror.get("regime_label", "")).lower()
+        mirror_mtime = INTL_MIRROR_PATH.stat().st_mtime
+        mirror_age_s = max(0.0, time.time() - mirror_mtime)
+    except Exception:
+        return
+
+    if enable_trading:
+        # Gate is open. Record time, send REOPENED alert if we previously alerted CLOSED.
+        state["gate_last_enabled_iso"] = now_et.isoformat()
+        if state.get("gate_alerted"):
+            send_telegram(
+                f"[ATHENA] Trade gate REOPENED — regime={regime}, "
+                f"sides={sides}."
+            )
+            state["gate_alerted"] = False
+        return
+
+    # Gate is closed. Only consider alerting during an active window.
+    if not _in_gate_active_window(now_et):
+        return
+
+    last_enabled_iso = state.get("gate_last_enabled_iso")
+    if not last_enabled_iso:
+        # Never seen it open since watchdog started — anchor "now" so we don't
+        # alert instantly on watchdog boot; we want >=10 min of OBSERVED closure.
+        state["gate_last_enabled_iso"] = now_et.isoformat()
+        return
+
+    try:
+        last_dt = datetime.fromisoformat(last_enabled_iso)
+    except Exception:
+        state["gate_last_enabled_iso"] = now_et.isoformat()
+        return
+
+    closed_for = (now_et - last_dt).total_seconds()
+    if closed_for < GATE_CLOSED_ALERT_AFTER_SEC:
+        return
+    if state.get("gate_alerted"):
+        return  # already alerted for this outage
+
+    send_telegram(
+        f"[ATHENA] Trade gate CLOSED during RTH — "
+        f"regime={regime}, degenerate={degenerate}, warming_up={warming_up}, "
+        f"mirror_age={int(mirror_age_s)}s. "
+        f"Brain has been blocked for {fmt_duration(closed_for)}."
+    )
+    state["gate_alerted"] = True
+
+
 def main_loop() -> None:
     state = load_state()
     print(f"[WATCHDOG] Online. Monitoring {len(PROCESS_REGISTRY)} processes: "
@@ -261,6 +361,7 @@ def main_loop() -> None:
                         )
                         state["down_alerted"][name] = True
 
+            check_trade_gate(state, now_et)
             maybe_daily_heartbeat(state, found)
             save_state(state)
 
