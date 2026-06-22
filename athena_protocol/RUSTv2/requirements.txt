@@ -1,0 +1,11 @@
+msgpack
+numpy
+polars
+python-dotenv
+requests
+websockets
+yfinance
+# live dashboard API
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+psutil>=6.0.0
