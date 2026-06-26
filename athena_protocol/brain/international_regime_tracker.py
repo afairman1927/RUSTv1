@@ -87,6 +87,24 @@ def _is_nan(x) -> bool:
     except (TypeError, ValueError):
         return False
 
+
+def _pearson(a: list[float], b: list[float]) -> Optional[float]:
+    """Pearson correlation of two series (uses the trailing overlap). Returns
+    None when undefined — too few points or zero variance on either side.
+    Pure stdlib so it's version-independent and trivially auditable."""
+    n = min(len(a), len(b))
+    if n < 2:
+        return None
+    a, b = a[-n:], b[-n:]
+    ma = sum(a) / n
+    mb = sum(b) / n
+    cov = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+    va = sum((x - ma) ** 2 for x in a)
+    vb = sum((y - mb) ** 2 for y in b)
+    if va <= 0.0 or vb <= 0.0:
+        return None
+    return cov / ((va * vb) ** 0.5)
+
 # Local import — sits next to this file in /brain/
 from intl_regime_profile import (
     DEFAULT_PROFILES,
@@ -116,6 +134,53 @@ REFRESH_SEC      = float(os.getenv("ATHENA_INTL_REFRESH_SEC", "10"))
 RETURN_LOOKBACK  = 60     # number of refresh samples for rolling return / z-score
                           # ~10 min @ 10s refresh — short enough to catch regime
                           # shifts, long enough to wash out single-tick noise
+
+# ── Stability guards (added 2026-06-03) ─────────────────────────────────────
+# NOISE_FLOOR: if the largest absolute core return is below this, the tape is
+# flat and any regime call is noise. We HOLD the last stable regime rather than
+# classify on quantisation noise. Raise to be stickier, lower to react sooner.
+NOISE_FLOOR      = float(os.getenv("ATHENA_INTL_NOISE_FLOOR", "0.0008"))
+# Epsilon for the degenerate-evidence test — |v| < EPS counts as effectively
+# zero so a fully dead feed is caught, not just bit-exact 0.0.
+DEGENERATE_EPS   = float(os.getenv("ATHENA_INTL_DEGENERATE_EPS", "1e-9"))
+# MIN_DWELL_SEC: a newly-classified regime must persist at least this long
+# (wall clock) before it can be published in EITHER direction. Hard anti-thrash
+# backstop — the regime physically cannot change faster than this.
+MIN_DWELL_SEC    = float(os.getenv("ATHENA_INTL_MIN_DWELL_SEC", "90"))
+
+# ── Fast stress path (added 2026-06-23) ─────────────────────────────────────
+# The dwell + escalation-confirmation above are deliberately slow so the brain
+# doesn't whipsaw on noise. But a *kill* event must never be slow. These drive
+# the asymmetric fast lane:
+#   • escalation into a higher-stress regime bypasses the dwell gate
+#   • a hard danger trigger (vol spike / synchronized selloff / correlation
+#     break) also bypasses the N-read escalation-confirmation window
+#   • the refresh interval tightens automatically while the tape is stressed
+#     so "instant" actually has data to act on
+# De-escalation stays slow (dwell-gated) — the freeze can't lift on one calm
+# tick. Net: ratchet INTO safety fast, ratchet OUT slow.
+REFRESH_FAST_SEC = float(os.getenv("ATHENA_INTL_REFRESH_FAST_SEC", "2"))
+# At/above this stress rank, poll at REFRESH_FAST_SEC (3 = USD_STRESS and worse).
+STRESS_RANK_FAST = int(os.getenv("ATHENA_INTL_STRESS_RANK_FAST", "3"))
+
+# Volatility fast-trigger — realized vol of the core equity proxies over a short
+# window vs the full buffer. A broad spike trips a hard escalation BEFORE the
+# slow cross-asset return thresholds can confirm a selloff.
+VOL_CORE_ROLES        = ("equity_dev_exus", "equity_em", "equity_world_exus")
+VOL_FAST_LOOKBACK     = int(os.getenv("ATHENA_INTL_VOL_FAST_LOOKBACK", "6"))      # ~1 min @ 10s
+VOL_SPIKE_MULT        = float(os.getenv("ATHENA_INTL_VOL_SPIKE_MULT", "2.5"))     # short vol ÷ base vol
+VOL_SPIKE_FLOOR       = float(os.getenv("ATHENA_INTL_VOL_SPIKE_FLOOR", "0.0010")) # min per-step stdev to count
+VOL_SPIKE_MIN_SYMBOLS = int(os.getenv("ATHENA_INTL_VOL_SPIKE_MIN_SYMBOLS", "2"))  # need broad, not 1 glitch
+
+# Correlation-break trigger — rolling Pearson corr of EFA vs UUP step-returns.
+# When the dollar and equities move *together* (corr flips positive) the USD has
+# stopped hedging risk and the diversification assumption under the book is
+# breaking. This is a REAL rolling correlation over the window, not a one-tick
+# sign coincidence, and its evidence field is deliberately kept OUT of the
+# noise-floor / degenerate return-set so it can never mask those guards.
+CORR_BREAK_POS   = float(os.getenv("ATHENA_INTL_CORR_BREAK_POS", "0.6"))
+CORR_MIN_SAMPLES = int(os.getenv("ATHENA_INTL_CORR_MIN_SAMPLES", "30"))   # ~5 min @ 10s — stable window
+UUP_CORR_MIN_RET = float(os.getenv("ATHENA_INTL_UUP_CORR_MIN_RET", "0.0015"))  # USD must actually be moving
 
 # Universe ----------------------------------------------------------------
 # (symbol, exchange, role) — exchange "SMART" routes through IBKR's smart-router.
@@ -172,7 +237,9 @@ def _evidence_is_degenerate(evidence: dict) -> bool:
     vals = [evidence.get(k, 0.0) for k in _EVIDENCE_RETURN_FIELDS]
     if not vals:
         return False
-    return all(v == 0.0 for v in vals)
+    # |v| < EPS rather than == 0.0 so a feed rounding to ~0 (but not bit-exact)
+    # is still recognised as degenerate.
+    return all(abs(v) < DEGENERATE_EPS for v in vals)
 
 # Seconds without a non-None tick across the whole universe before we
 # conclude the subscriptions are dead and need to be re-issued.
@@ -218,6 +285,17 @@ class SymbolState:
     def has_data(self) -> bool:
         return len(self.prices) >= 10 and self.last_px > 0
 
+    def step_returns(self) -> list[float]:
+        """Consecutive one-step pct returns across the buffer (newest last).
+        Length is len(prices) - 1.  Feeds realized-vol and correlation."""
+        out: list[float] = []
+        prev: Optional[float] = None
+        for px in self.prices:
+            if prev is not None and prev > 0:
+                out.append((px / prev) - 1.0)
+            prev = px
+        return out
+
 
 # ── Classifier ───────────────────────────────────────────────────────────────
 
@@ -256,17 +334,87 @@ class IntlRegimeClassifier:
     DISPERSION_THRESH = 0.012    # 1.2% spread between best/worst region
     DEFAULT_HYSTERESIS_LEN = 3
 
-    def __init__(self, hysteresis_len: int = DEFAULT_HYSTERESIS_LEN):
+    def __init__(self, hysteresis_len: int = DEFAULT_HYSTERESIS_LEN,
+                 noise_floor: float = NOISE_FLOOR):
         self.hysteresis_len  = hysteresis_len
+        self.noise_floor     = noise_floor
         self._history: list[IntlRegime] = []
+        # Last regime classified while the tape was NOT in the noise floor.
+        # Flat tape holds this instead of flip-flopping on quantisation noise.
+        self._last_stable: IntlRegime = IntlRegime.UNKNOWN
 
     # ── Public API ──────────────────────────────────────────────────────────
 
     def classify(self, syms: dict[str, SymbolState]) -> tuple[IntlRegime, dict]:
         """Return (regime, evidence dict).  Evidence is attached to the UDP packet."""
         raw, ev = self._raw_classify(syms)
-        stable  = self._apply_hysteresis(raw)
+        hard = bool(ev.get("hard_trigger"))
+
+        # Noise-floor gate: if the tape is flat the raw call is noise sitting on
+        # a regime boundary — hold the last stable regime. A hard danger trigger
+        # (vol spike / selloff / correlation break) is exempt: those must never
+        # be suppressed by the flat-tape hold.
+        flat = (not ev.get("warming_up")) and (not hard) and \
+               (self._max_abs_core_return(ev) < self.noise_floor)
+        if flat and self._last_stable is not IntlRegime.UNKNOWN:
+            ev = dict(ev)
+            ev["noise_floor_hold"] = True
+            return self._apply_hysteresis(self._last_stable, hard=False), ev
+
+        stable = self._apply_hysteresis(raw, hard=hard)
+        if not flat and raw is not IntlRegime.UNKNOWN:
+            self._last_stable = stable
         return stable, ev
+
+    @staticmethod
+    def _max_abs_core_return(ev: dict) -> float:
+        """Largest absolute return across the core evidence fields."""
+        vals = [abs(ev.get(k, 0.0)) for k in _EVIDENCE_RETURN_FIELDS]
+        return max(vals) if vals else 0.0
+
+    # ── Fast-danger detectors ────────────────────────────────────────────────
+
+    @staticmethod
+    def _role_series(syms: dict, role: str) -> list[float]:
+        for s in syms.values():
+            if s.role == role and s.has_data:
+                return s.step_returns()
+        return []
+
+    def _vol_spike(self, syms: dict) -> tuple[bool, float]:
+        """Broad realized-vol expansion across the core equity proxies.
+
+        Spiking iff at least VOL_SPIKE_MIN_SYMBOLS core symbols show short-window
+        realized vol >= VOL_SPIKE_MULT × their full-buffer vol (and above an
+        absolute floor, so quantisation noise on a flat tape can't trip it).
+        Requiring breadth means one symbol's data glitch won't fire the freeze.
+        Returns (is_spike, max_ratio_seen)."""
+        spikers = 0
+        max_ratio = 0.0
+        for s in syms.values():
+            if s.role not in VOL_CORE_ROLES:
+                continue
+            sr = s.step_returns()
+            if len(sr) < max(VOL_FAST_LOOKBACK + 1, 10):
+                continue
+            fast = statistics.pstdev(sr[-VOL_FAST_LOOKBACK:])
+            base = statistics.pstdev(sr)
+            if base <= 0.0:
+                continue
+            ratio = fast / base
+            max_ratio = max(max_ratio, ratio)
+            if fast >= VOL_SPIKE_FLOOR and ratio >= VOL_SPIKE_MULT:
+                spikers += 1
+        return (spikers >= VOL_SPIKE_MIN_SYMBOLS, round(max_ratio, 2))
+
+    def _corr_eq_usd(self, syms: dict) -> Optional[float]:
+        """Rolling Pearson correlation of dev-ex-US equity (EFA) vs USD (UUP)
+        step-returns over the buffer.  None until CORR_MIN_SAMPLES are present."""
+        a = self._role_series(syms, "equity_dev_exus")
+        b = self._role_series(syms, "fx_usd")
+        if min(len(a), len(b)) < CORR_MIN_SAMPLES:
+            return None
+        return _pearson(a, b)
 
     # ── Raw rules ───────────────────────────────────────────────────────────
 
@@ -314,6 +462,12 @@ class IntlRegimeClassifier:
                     break
         dispersion = (max(region_returns) - min(region_returns)) if len(region_returns) >= 3 else 0.0
 
+        # Fast-danger signals — computed every pass, kept OUT of the noise-floor
+        # / degenerate return-set so they can never be masked by it.
+        vol_spike, vol_ratio = self._vol_spike(syms)
+        corr_eq_usd = self._corr_eq_usd(syms)
+        broad_red = (efa < 0.0 and eem < 0.0)
+
         evidence = {
             "efa_ret_n":    round(efa, 5),
             "eem_ret_n":    round(eem, 5),
@@ -327,15 +481,40 @@ class IntlRegimeClassifier:
             "emb_ret_n":    round(emb, 5),
             "gld_ret_n":    round(gld, 5),
             "dispersion":   round(dispersion, 5),
+            "vol_ratio":    vol_ratio,
+            "vol_spike":    vol_spike,
+            "corr_eq_usd":  (round(corr_eq_usd, 3) if corr_eq_usd is not None else None),
+            "hard_trigger": False,
         }
 
-        # 1. GLOBAL_STRESS — synchronized selloff
+        # ══ Hard danger — instant escalation (skips N-read confirm AND dwell) ══
+        # 0. Vol spike WITH broad equity weakness → straight to GLOBAL_STRESS,
+        #    without waiting for credit (HYG/EMB) to confirm the selloff.
+        if vol_spike and broad_red:
+            evidence["hard_trigger"] = True
+            return IntlRegime.GLOBAL_STRESS, evidence
+
+        # 1. GLOBAL_STRESS — synchronized selloff (now a hard trigger too)
         if (efa <= self.EQ_DEEP_RED and eem <= self.EQ_DEEP_RED
                 and hyg <= self.CREDIT_DEEP_RED and emb <= self.CREDIT_DEEP_RED
                 and tlt >= self.TLT_BID):
+            evidence["hard_trigger"] = True
             return IntlRegime.GLOBAL_STRESS, evidence
 
-        # 2. FLIGHT_TO_QUALITY — bonds bid + equities offered
+        # 1a. CORRELATION_BREAK — USD stopped hedging (rolling corr flipped +).
+        if (corr_eq_usd is not None and corr_eq_usd >= CORR_BREAK_POS
+                and abs(uup) >= UUP_CORR_MIN_RET):
+            evidence["hard_trigger"] = True
+            return IntlRegime.CORRELATION_BREAK, evidence
+
+        # 1b. Vol spike WITHOUT a confirmed selloff → defensive FLIGHT_TO_QUALITY.
+        #     Something is moving fast even if direction isn't clear; size down
+        #     and fade only rather than trading full size into the chop.
+        if vol_spike:
+            evidence["hard_trigger"] = True
+            return IntlRegime.FLIGHT_TO_QUALITY, evidence
+
+        # 2. FLIGHT_TO_QUALITY — bonds bid + equities offered (soft)
         if (tlt >= self.TLT_FIRM_BID and efa <= self.EQ_RED
                 and eem <= self.EQ_RED and fxy >= 0.0):
             return IntlRegime.FLIGHT_TO_QUALITY, evidence
@@ -364,11 +543,13 @@ class IntlRegimeClassifier:
 
     # ── Hysteresis ──────────────────────────────────────────────────────────
 
-    def _apply_hysteresis(self, raw: IntlRegime) -> IntlRegime:
-        """Same logic as the local VIX RegimeClassifier:
+    def _apply_hysteresis(self, raw: IntlRegime, hard: bool = False) -> IntlRegime:
+        """Asymmetric smoothing:
         - Immediate de-escalation (lower stress wins right away)
-        - Escalation requires N consecutive consistent reads (no whipsaw on a
-          single spike)
+        - Soft escalation requires N consecutive consistent reads (no whipsaw on
+          a single spike)
+        - HARD escalation (vol spike / selloff / correlation break) skips the
+          N-read window and escalates on the spot — danger is not debounced.
         """
         self._history.append(raw)
         if len(self._history) > self.hysteresis_len * 2:
@@ -386,7 +567,11 @@ class IntlRegimeClassifier:
         if raw_rank < last_rank:
             return raw
 
-        # Escalation requires N consecutive readings
+        # Hard danger escalates instantly — no confirmation window
+        if hard and raw_rank > last_rank:
+            return raw
+
+        # Soft escalation requires N consecutive readings
         recent = self._history[-self.hysteresis_len:]
         if len(recent) == self.hysteresis_len and all(rank(r) >= raw_rank for r in recent):
             return raw
@@ -421,6 +606,16 @@ class IntlRegimeTracker:
 
         # Last broadcast timestamp — used for heartbeat re-broadcast cadence
         self._last_broadcast_ts: float = 0.0
+
+        # Wall-clock time the CURRENT regime was committed. A new regime cannot
+        # publish until the current one has held MIN_DWELL_SEC. Seeded to 0 so
+        # the first real regime publishes immediately on boot.
+        self._regime_committed_ts: float = 0.0
+        # Candidate regime waiting on dwell, so we log the deferral once.
+        self._pending_regime: Optional[IntlRegime] = None
+        # Throttle for the degenerate-feed warning — once per minute, not every
+        # refresh (the prior 3.8MB err-log flood).
+        self._last_degenerate_warn_ts: float = 0.0
 
         # Last time _pull_prices saw a non-None tick for any symbol.  Used by
         # the self-heal logic to detect a tick drought (dead subscriptions).
@@ -618,8 +813,10 @@ class IntlRegimeTracker:
                 s.update(100.0)
 
         logging.info(
-            "[INTL] tracker live — refresh=%.1fs, UDP %s:%d, mirror=%s",
-            REFRESH_SEC, PROFILE_UDP_HOST, PROFILE_UDP_PORT, PROFILE_MIRROR_PATH,
+            "[INTL] tracker live — refresh=%.1fs (fast=%.1fs when stressed), "
+            "UDP %s:%d, mirror=%s",
+            REFRESH_SEC, REFRESH_FAST_SEC, PROFILE_UDP_HOST, PROFILE_UDP_PORT,
+            PROFILE_MIRROR_PATH,
         )
 
         try:
@@ -640,35 +837,85 @@ class IntlRegimeTracker:
                 # a fallthrough GLOBAL_RISK_ON profile.
                 if _evidence_is_degenerate(evidence):
                     if regime is not IntlRegime.UNKNOWN:
-                        logging.warning(
-                            "[INTL] degenerate evidence (all *_ret_n == 0.0) — "
-                            "forcing UNKNOWN; classifier said %s",
-                            regime.value,
-                        )
+                        _wnow = time.time()
+                        if (_wnow - self._last_degenerate_warn_ts) >= 60.0:
+                            logging.warning(
+                                "[INTL] degenerate evidence (feed effectively "
+                                "dead) — forcing UNKNOWN; classifier said %s "
+                                "(throttled to 1/min)",
+                                regime.value,
+                            )
+                            self._last_degenerate_warn_ts = _wnow
                     regime = IntlRegime.UNKNOWN
                     evidence = dict(evidence)
                     evidence["degenerate"] = True
 
                 profile = default_profile_for(regime)
 
-                regime_changed = (regime != self.current_regime)
                 now = time.time()
                 heartbeat_due = (now - self._last_broadcast_ts) >= PROFILE_HEARTBEAT_SEC
 
-                if regime_changed:
+                # ── Minimum-dwell gate ───────────────────────────────────────
+                # A regime change only commits once the CURRENT regime has held
+                # MIN_DWELL_SEC. Hard anti-thrash backstop: the published regime
+                # physically cannot change faster than dwell.
+                # Exception: a drop to UNKNOWN (fail-closed / dead feed) bypasses
+                # dwell — when data dies we gate trading off immediately rather
+                # than holding a now-stale tradeable regime for 90 more seconds.
+                regime_changed = (regime != self.current_regime)
+                fail_closed    = (regime is IntlRegime.UNKNOWN)
+                escalating     = rank(regime) > rank(self.current_regime)
+                dwell_ok = (now - self._regime_committed_ts) >= MIN_DWELL_SEC
+
+                # Escalation into a higher-stress regime bypasses the dwell —
+                # the kill switch must never wait out the anti-thrash timer.
+                # Fail-closed (dead feed → UNKNOWN) also bypasses. De-escalation
+                # still requires dwell, so the freeze can't lift on one calm tick.
+                if regime_changed and (dwell_ok or fail_closed or escalating):
+                    if fail_closed and not dwell_ok:
+                        note = "  (fail-closed, dwell bypassed)"
+                    elif escalating and not dwell_ok:
+                        note = "  (escalation, dwell bypassed)"
+                    else:
+                        note = ""
                     logging.info(
-                        "[INTL] REGIME %s → %s  [%s]",
-                        self.current_regime.value, regime.value, describe(regime),
+                        "[INTL] REGIME %s → %s  [%s]%s",
+                        self.current_regime.value, regime.value, describe(regime), note,
                     )
                     self.current_regime = regime
                     self.current_profile = profile
+                    self._regime_committed_ts = now
+                    self._pending_regime = None
                     self._broadcast(regime, evidence, profile)
+                elif regime_changed and not dwell_ok:
+                    # Wants to change but current regime hasn't dwelled long
+                    # enough. Log the candidate once, keep publishing the held
+                    # regime on heartbeat so the brain stays steady.
+                    if self._pending_regime != regime:
+                        held = MIN_DWELL_SEC - (now - self._regime_committed_ts)
+                        logging.info(
+                            "[INTL] regime change %s → %s deferred %.0fs (dwell)",
+                            self.current_regime.value, regime.value, max(0.0, held),
+                        )
+                        self._pending_regime = regime
+                    if heartbeat_due:
+                        self._broadcast(self.current_regime, evidence, self.current_profile)
                 elif heartbeat_due:
-                    # Periodic heartbeat — keeps the brain's stale-tracker
-                    # detector quiet and lets late-joining brains catch up.
+                    # No change — periodic heartbeat keeps the brain's
+                    # stale-tracker detector quiet and lets late joiners catch up.
+                    self._pending_regime = None
                     self._broadcast(regime, evidence, profile)
 
-                await asyncio.sleep(REFRESH_SEC)
+                # Adaptive cadence — sample fast while stressed (or while a
+                # stress candidate is pending, or vol is spiking) so escalation
+                # is actually instant; relax to the normal interval when calm.
+                stressed_now = (
+                    rank(self.current_regime) >= STRESS_RANK_FAST
+                    or bool(evidence.get("vol_spike"))
+                    or (self._pending_regime is not None
+                        and rank(self._pending_regime) >= STRESS_RANK_FAST)
+                )
+                await asyncio.sleep(REFRESH_FAST_SEC if stressed_now else REFRESH_SEC)
         finally:
             try:
                 if self.ib is not None:
@@ -768,6 +1015,133 @@ def run_self_test() -> int:
     return 0 if all_ok else 1
 
 
+# ── Fast-path self-test (vol spike / correlation break / escalation timing) ──
+
+def _sym_with_returns(symbol: str, role: str, rets: list[float],
+                      p0: float = 100.0) -> SymbolState:
+    """Build a SymbolState whose step_returns ≈ `rets` (newest last)."""
+    s = SymbolState(symbol=symbol, role=role)
+    px = p0
+    s.update(px)
+    for r in rets:
+        px *= (1.0 + r)
+        s.update(px)
+    return s
+
+
+def _full_universe_syms() -> dict[str, SymbolState]:
+    """Every universe symbol seeded flat (has_data satisfied, ret_n == 0) so the
+    warm-up guard passes.  Override the roles you care about afterwards."""
+    syms: dict[str, SymbolState] = {}
+    for sym, _exch, role in UNIVERSE:
+        syms[sym] = _sym_with_returns(sym, role, [0.0] * 35)
+    return syms
+
+
+def _override_role(syms: dict[str, SymbolState], role: str,
+                   rets: list[float]) -> None:
+    for sym, s in list(syms.items()):
+        if s.role == role:
+            syms[sym] = _sym_with_returns(sym, role, rets)
+            return
+
+
+def _corr_break_syms() -> dict[str, SymbolState]:
+    """EFA and UUP positively correlated over a full window, USD actually moving
+    — the 'dollar stopped hedging' signature.  Both are affine in the same
+    alternating base, so the Pearson correlation is ~+1.0."""
+    syms = _full_universe_syms()
+    efa = [0.0009 * (1 if i % 2 == 0 else -1) + 0.0002 for i in range(40)]
+    uup = [0.0011 * (1 if i % 2 == 0 else -1) + 0.0003 for i in range(40)]
+    _override_role(syms, "equity_dev_exus", efa)
+    _override_role(syms, "fx_usd", uup)
+    return syms
+
+
+def _vol_spike_syms(broad_red: bool) -> dict[str, SymbolState]:
+    """Core equities calm, then a burst of large alternating moves so the
+    short-window realized vol >> the buffer vol.  `broad_red` flips the calm
+    drift sign so net ret_n is a selloff (True) or directionless chop (False)."""
+    drift = -0.0003 if broad_red else 0.0002
+    spike = [0.010 * (1 if i % 2 == 0 else -1) for i in range(6)]
+    series = [drift] * 50 + spike
+    syms = _full_universe_syms()
+    for role in VOL_CORE_ROLES:
+        _override_role(syms, role, series)
+    return syms
+
+
+def run_fast_path_test() -> int:
+    """Exercise the fast stress path: vol-spike and correlation-break triggers,
+    plus the escalation-timing asymmetry (hard = 1 read, soft = needs confirm).
+    Exit 0 iff every check passes."""
+    print("\nIntl Regime Tracker — fast-path self-test")
+    print("=" * 90)
+    all_ok = True
+
+    def check(label: str, got: IntlRegime, expected: IntlRegime, extra: str = "") -> None:
+        nonlocal all_ok
+        ok = (got is expected)
+        all_ok = all_ok and ok
+        print(f"  [{'ok ' if ok else 'FAIL'}] {label:<44} "
+              f"got {got.value:<18} want {expected.value:<18}{extra}")
+
+    # A. Correlation break — EFA & UUP correlating positively, USD moving.
+    clf = IntlRegimeClassifier(hysteresis_len=1)
+    syms = _corr_break_syms()
+    for _ in range(2):
+        regime, ev = clf.classify(syms)
+    check("correlation break (EFA~UUP +corr)", regime, IntlRegime.CORRELATION_BREAK,
+          f"  corr={ev.get('corr_eq_usd')}")
+
+    # B. Vol spike, no broad selloff → defensive FLIGHT_TO_QUALITY.
+    clf = IntlRegimeClassifier(hysteresis_len=1)
+    syms = _vol_spike_syms(broad_red=False)
+    for _ in range(2):
+        regime, ev = clf.classify(syms)
+    check("vol spike, directionless → FTQ", regime, IntlRegime.FLIGHT_TO_QUALITY,
+          f"  vol_ratio={ev.get('vol_ratio')}")
+
+    # C. Vol spike WITH broad selloff → GLOBAL_STRESS, no credit confirm needed.
+    clf = IntlRegimeClassifier(hysteresis_len=1)
+    syms = _vol_spike_syms(broad_red=True)
+    for _ in range(2):
+        regime, ev = clf.classify(syms)
+    check("vol spike + broad red → STRESS", regime, IntlRegime.GLOBAL_STRESS,
+          f"  vol_ratio={ev.get('vol_ratio')}")
+
+    # D. Escalation timing — hard escalates in ONE read; soft must confirm.
+    print("  " + "-" * 86)
+    calm = {
+        "equity_dev_exus": 0.004, "equity_em": 0.006, "fx_usd": -0.001,
+        "rates_long": -0.001, "credit_hy_us": 0.002, "credit_em_sov": 0.001,
+    }
+    uslead = {
+        "equity_dev_exus": -0.003, "equity_em": -0.004, "fx_usd": 0.004,
+        "rates_long": -0.001, "credit_hy_us": 0.0005, "credit_em_sov": -0.001,
+    }
+
+    # D1 — hard trigger from a settled calm regime jumps straight to STRESS.
+    clf = IntlRegimeClassifier()  # default hysteresis_len = 3
+    for _ in range(3):
+        clf.classify(_build_scenario("calm", calm))
+    regime, _ev = clf.classify(_vol_spike_syms(broad_red=True))
+    check("hard escalate in 1 read (len=3)", regime, IntlRegime.GLOBAL_STRESS)
+
+    # D2 — soft escalation holds on read 1, commits once confirmed.
+    clf = IntlRegimeClassifier()  # default hysteresis_len = 3
+    for _ in range(3):
+        clf.classify(_build_scenario("calm", calm))
+    regime, _ev = clf.classify(_build_scenario("uslead", uslead))
+    check("soft holds on read 1 (RISK_ON)", regime, IntlRegime.GLOBAL_RISK_ON)
+    regime, _ev = clf.classify(_build_scenario("uslead", uslead))
+    check("soft commits once confirmed", regime, IntlRegime.US_LEADERSHIP)
+
+    print("=" * 90)
+    print("OK" if all_ok else "FAIL — fast-path behaviour regressed")
+    return 0 if all_ok else 1
+
+
 # ── Entry point ──────────────────────────────────────────────────────────────
 
 def _setup_logging() -> None:
@@ -793,7 +1167,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     _setup_logging()
 
     if args.self_test:
-        return run_self_test()
+        rc_core = run_self_test()
+        rc_fast = run_fast_path_test()
+        return rc_core or rc_fast
 
     tracker = IntlRegimeTracker(dry_run=args.dry_run)
     try:

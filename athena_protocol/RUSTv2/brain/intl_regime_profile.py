@@ -90,6 +90,7 @@ class IntlRegime(Enum):
     RECOVERY_RALLY        = "RECOVERY_RALLY"        # bouncing off a stress event
     USD_STRESS            = "USD_STRESS"            # DXY surging, EM bleeding, gold mixed
     FLIGHT_TO_QUALITY     = "FLIGHT_TO_QUALITY"     # bonds bid, equities offered, JPY/CHF up
+    CORRELATION_BREAK     = "CORRELATION_BREAK"     # USD & equities positively correlated — dollar stops hedging
     GLOBAL_STRESS         = "GLOBAL_STRESS"         # synchronous selloff, V2X/VNKY spike
     UNKNOWN               = "UNKNOWN"               # not enough data yet
 
@@ -102,6 +103,7 @@ _STRESS_RANK: dict[IntlRegime, int] = {
     IntlRegime.GLOBAL_DECOUPLE:    2,
     IntlRegime.USD_STRESS:         3,
     IntlRegime.FLIGHT_TO_QUALITY:  4,
+    IntlRegime.CORRELATION_BREAK:  4,
     IntlRegime.GLOBAL_STRESS:      5,
 }
 
@@ -118,6 +120,7 @@ _REGIME_LABELS: dict[IntlRegime, str] = {
     IntlRegime.RECOVERY_RALLY:    "Bouncing off stress — credit tightening, EM firming",
     IntlRegime.USD_STRESS:        "DXY surging, EM bleeding, intl FX weak",
     IntlRegime.FLIGHT_TO_QUALITY: "Bonds bid, equities offered, JPY/CHF up, gold up",
+    IntlRegime.CORRELATION_BREAK: "USD & equities correlating positively — dollar no longer hedging",
     IntlRegime.GLOBAL_STRESS:     "Synchronous global selloff, vol of vol spiking",
     IntlRegime.UNKNOWN:           "Warming up — insufficient data",
 }
@@ -274,6 +277,18 @@ DEFAULT_PROFILES: dict[IntlRegime, TradingProfile] = {
         trend_watch_min         = 35,
         enable_trading          = True,
         note                    = "Bonds bid / equities offered — trend persists; wait longer.",
+    ),
+    IntlRegime.CORRELATION_BREAK: TradingProfile(
+        bb_std_multiplier_scale = 1.30,
+        position_size_mult      = 0.00,
+        signal_threshold_z      = 2.20,
+        max_concurrent          = 1,
+        allowed_sides           = [],               # freeze — the dollar hedge has failed
+        exit_band_tol           = 0.60,
+        cooldown_sec            = 600,
+        trend_watch_min         = 40,
+        enable_trading          = False,            # KILL SWITCH — USD/equity correlation flipped positive
+        note                    = "USD & equities positively correlated — hedge failed, trading frozen.",
     ),
     IntlRegime.GLOBAL_STRESS: TradingProfile(
         bb_std_multiplier_scale = 1.40,

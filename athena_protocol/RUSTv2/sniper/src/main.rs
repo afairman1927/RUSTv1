@@ -106,7 +106,7 @@ async fn signal_receive_loop(sock: &UdpSocket, ibkr_client: &Option<Arc<Client>>
 
                 // Format: ACTION,OSI_SYMBOL,LIMIT_PRICE,CONFIDENCE,TIMESTAMP
                 //   e.g.  BUY,VIX   260521P00020000,1.35,1.0,1716123456.789
-                let parts: Vec<&str> = msg.splitn(5, ',').collect();
+                let parts: Vec<&str> = msg.splitn(6, ',').collect();
                 if parts.len() < 4 {
                     println!("   -> ⚠️   Malformed signal — skipping.\n");
                     continue;
@@ -116,18 +116,29 @@ async fn signal_receive_loop(sock: &UdpSocket, ibkr_client: &Option<Arc<Client>>
                 let symbol      = parts[1].trim().to_string();
                 let limit_price: f64 = parts[2].trim().parse().unwrap_or(0.0);
                 let confidence: f64  = parts[3].trim().parse().unwrap_or(0.0);
+                // QTY: optional field 6 from the brain. Clamp [1,10], floor to
+                // whole contracts (IBKR options cannot be fractional). Missing
+                // field -> DEFAULT_QTY, preserving old single-contract behavior.
+                let qty_raw: f64 = if parts.len() >= 6 {
+                    parts[5].trim().parse::<f64>().unwrap_or(DEFAULT_QTY).max(1.0).min(10.0)
+                } else {
+                    DEFAULT_QTY
+                };
+                let qty: i64 = qty_raw.floor() as i64;
+                let qty: i64 = if qty < 1 { 1 } else { qty };
 
                 println!("   -> Action     : {}", action);
                 println!("   -> Symbol     : {}", symbol);
                 println!("   -> Limit      : ${:.4}", limit_price);
                 println!("   -> Confidence : {:.3}", confidence);
+                println!("   -> Qty        : {} contracts", qty);
 
                 match mode {
                     BrokerMode::Ibkr => {
                         if let Some(ref client) = ibkr_client {
                             let client_ref = Arc::clone(client);
                             tokio::spawn(async move {
-                                execute_ibkr(client_ref, action, symbol, limit_price, DEFAULT_QTY).await;
+                                execute_ibkr(client_ref, action, symbol, limit_price, qty as f64).await;
                             });
                         }
                     }

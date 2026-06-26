@@ -895,6 +895,22 @@ class VixMeanRevertBrain:
         strike_int = int(round(pos.strike * 1000)) # 20.0 ??? 20000
         return f"{'VIX':<6s}{yymmdd}{right}{strike_int:08d}"
 
+    def _sized_qty(self, regime: str) -> int:
+        """Scale POSITION_CONTRACTS by intl-regime and learner mults.
+        Fails closed to base size on any error; hard-capped at 4x base."""
+        try:
+            intl_mult = float(getattr(getattr(self, "intl_regime_profile", None),
+                                      "position_size_mult", 1.0))
+        except Exception:
+            intl_mult = 1.0
+        try:
+            from athena_learn import learned_size_mult
+            learn_mult = float(learned_size_mult(regime))
+        except Exception:
+            learn_mult = 1.0
+        qty = max(1, round(POSITION_CONTRACTS * intl_mult * learn_mult))
+        return min(qty, POSITION_CONTRACTS * 4)
+
     def _send_signal(self, action: str, pos: 'HypotheticalPosition', limit_price: float):
         """Emit UDP order signal to the Rust executor (main.rs, port 25005).
 
@@ -904,7 +920,8 @@ class VixMeanRevertBrain:
         if not ENABLE_TRADING:
             return
         osi = self._osi_symbol(pos)
-        msg = f"{action},{osi},{limit_price:.2f},1.0,{time.time()}"
+        qty = self._sized_qty(getattr(pos, "entry_regime", "UNKNOWN"))
+        msg = f"{action},{osi},{limit_price:.2f},1.0,{time.time()},{qty}"
         try:
             self.udp.sendto(msg.encode(), (UDP_IP, UDP_RUST_PORT))
             print(f"[SIGNAL] {msg}")

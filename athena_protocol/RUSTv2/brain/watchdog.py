@@ -54,11 +54,16 @@ PROCESS_REGISTRY = {
     "intl_regime_tracker":   "international_regime_tracker.py",
     "vix_brain":             "vix_mean_revert_brain.py",
     "vix_overnight_gap":     "vix_overnight_gap.py",
-    "athena_sniper":         "athena_sniper",           # Rust binary
+    "athena_sniper":         "athena_sniper",           # Rust binary (matched by proc NAME, see BINARY_PROCS)
     "regime_trans_detector": "regime_transition_detector.py",
     "session_reporter":      "session_reporter.py",
-    "athena_api":            "athena_api:app",          # uvicorn cmdline form
+    "athena_api":            "live_api:app",            # uvicorn cmdline form (api.live_api:app on :8001)
 }
+
+# Registry entries that are NATIVE binaries (not python). These are matched
+# against the process NAME (and cmdline) instead of being filtered out by the
+# python-only gate in scan_processes(). Fixes athena_sniper.exe never matching.
+BINARY_PROCS = {"athena_sniper"}
 
 CHECK_INTERVAL_SEC = 60
 DOWN_CONFIRM_CHECKS = 3                # ~3 min before declaring DOWN
@@ -148,12 +153,18 @@ def scan_processes() -> dict:
     for proc in psutil.process_iter(["pid", "name", "cmdline"]):
         try:
             nm = (proc.info.get("name") or "").lower()
-            # Accept any python-like exe: python.exe, pythonw.exe, python3.13.exe, etc.
-            if not (nm.startswith("python") and (nm.endswith(".exe") or nm in ("python", "python3"))):
-                continue
             cmd = " ".join(proc.info.get("cmdline") or [])
+            # Accept any python-like exe: python.exe, pythonw.exe, python3.13.exe, etc.
+            is_python = nm.startswith("python") and (nm.endswith(".exe") or nm in ("python", "python3"))
             for fname, needle in PROCESS_REGISTRY.items():
-                if found[fname][0] is None and needle in cmd:
+                if found[fname][0] is not None:
+                    continue
+                if fname in BINARY_PROCS:
+                    # Native binary (e.g. Rust athena_sniper.exe): match the
+                    # process name or cmdline regardless of the python gate.
+                    if needle in nm or needle in cmd:
+                        found[fname] = (proc.info["pid"], cmd or nm)
+                elif is_python and needle in cmd:
                     found[fname] = (proc.info["pid"], cmd)
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
