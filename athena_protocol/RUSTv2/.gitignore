@@ -53,6 +53,10 @@ _*.py
 # ---- Rust build output (1.1 GB — source is sniper/src + Cargo.*) ----------
 sniper/target/
 
+# ---- Mean-reversion screener journals (runtime, additive) -----------------
+mean_reversion_journal.jsonl
+mean_reversion_triggers.jsonl
+
 # ---- Generated reports / snapshots / archives / large data ----------------
 _archive_stale/
 _school_archive/
