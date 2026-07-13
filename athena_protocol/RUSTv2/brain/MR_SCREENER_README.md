@@ -1,4 +1,4 @@
-# Mean-Reversion Screener (read-only)
+# Mean-Reversion Screener (read-only, IBKR data)
 
 Ranks sector ETFs + liquid mid-caps by **how often they mean-revert** and
 **whether the move survives transaction costs**. Built on top of the existing
@@ -9,15 +9,20 @@ system already journals.
 python mean_reversion_screener.py                 # one-shot ranked scan
 python mean_reversion_screener.py --watch         # live trigger loop (5-min polls)
 python mean_reversion_screener.py --json          # machine-readable
-python mean_reversion_screener.py --self-test     # offline validation, no network
+python mean_reversion_screener.py --self-test     # offline validation, no IB needed
 START_MR_SCREENER_ASCII.bat                       # self-test + watch mode
 ```
 
 ## Guarantees
 
-- **Read-only.** No IB connection, no orders, no UDP to the sniper. Data is
-  the free Yahoo chart endpoint (same pattern as `regional_vol_fetcher.py`),
-  so it runs with IB Gateway down.
+- **ALL data from IBKR.** Historical daily bars via `reqHistoricalData`
+  (ADJUSTED_LAST, split/dividend adjusted); live prices AND live bid/ask via
+  snapshot tickers. Requires IB Gateway on `IB_HOST:IB_PORT`
+  (default 127.0.0.1:4002). Market data type 3 (live where subscribed,
+  delayed elsewhere — same as the intl regime tracker). ClientId is
+  randomized 500–9499 per the ghost-collision convention;
+  `MR_SCREENER_CLIENT_ID` env var wins if set.
+- **Read-only.** Market-data requests only — no orders, no UDP to the sniper.
 - **No leveraged products.** Hard blacklist + `is_leveraged_etf` filtering on
   scanner merges (account permission constraint).
 - **Additive journaling.** Never touches `vix_trades.json` or existing
@@ -49,9 +54,14 @@ mega-sector. Extend with:
 | HL | AR(1)/OU half-life of the deviation from the 20d SMA (bars) |
 | HURST | < 0.5 = mean-reverting, > 0.5 = trending (disqualifier) |
 | GROSS% | mean signed move per event, wins *and* fails included |
-| COST% | round trip: Corwin-Schultz spread estimate + IBKR commissions + slippage buffer |
+| COST% | round trip: spread + IBKR commissions + slippage buffer |
+| SRC | `IB_LIVE` = real bid/ask from the snapshot quote; `CS_EST` = Corwin-Schultz high/low estimate (closed session / empty book / quote wider than 5%) |
 | NET/EV% | GROSS − COST — **the VIX lesson: this is the only edge** |
 | NET/YR% | NET/EV × frequency — the ranking key |
+
+Off-hours the live book is often wider than the RTH spread, so weekend/evening
+scans overstate costs. That bias is deliberate — better to understate the edge
+than repeat the VIX lesson.
 
 `tradeable` requires: liquid (≥$20M/day), ≥6 events, hit ≥55%,
 net edge > 0, half-life ≤ 12 bars.
@@ -71,7 +81,8 @@ Each non-neutral name carries a forecast block:
 - **WHEN**: expected bars to revert (median historical + half-life)
 - **WHETHER**: net-after-cost expected move; `NO-GO` flag when cost ≥ edge
 
-`--watch` re-fetches daily history every 6h, then polls live prices
+`--watch` keeps the IB connection open (auto-reconnects if the Gateway
+drops), re-fetches daily history every 6h, then polls snapshot quotes
 (default every 5 min) for tradeable + currently-stretched names and journals
 every `NEUTRAL → STRETCHED → TRIGGER` transition with the full forecast and
 the brain's current regime tag (read from `_vix_brain_state.json` if the VIX
