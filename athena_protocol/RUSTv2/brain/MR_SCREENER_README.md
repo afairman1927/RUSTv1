@@ -11,6 +11,9 @@ python mean_reversion_screener.py --watch         # live trigger loop (5-min pol
 python mean_reversion_screener.py --json          # machine-readable
 python mean_reversion_screener.py --self-test     # offline validation, no IB needed
 START_MR_SCREENER_ASCII.bat                       # self-test + watch mode
+
+python -X utf8 brain\mr_dashboard.py              # pretty live viewer (separate window)
+START_MR_DASHBOARD_ASCII.bat                      # same, no IB connection of its own
 ```
 
 ## Guarantees
@@ -31,7 +34,10 @@ START_MR_SCREENER_ASCII.bat                       # self-test + watch mode
   - `mean_reversion_triggers.jsonl` — one line per live state transition
   - `reports/SCREENER/{YYYY-MM}/{W##}/{date}_SCREENER.json` — full snapshots
     (same path convention as `session_reporter.py`)
-  - `_mean_reversion_screen.json` — latest-state mirror (gitignored)
+  - `_mean_reversion_state.json` — latest full-scan mirror (gitignored)
+  - `_mean_reversion_live_state.json` — latest per-poll status, written every
+    watch tick (not just on transitions); this is what the dashboard reads
+    for near-real-time numbers between full rescans
 
 ## Universe
 
@@ -95,3 +101,25 @@ brain is running — purely a read).
 
 Cost model constants (`COMMISSION_PS`, `SLIPPAGE_BPS`) live at the top of the
 module.
+
+## Dashboard (`mr_dashboard.py`)
+
+Pretty terminal viewer, separate process, **no IB connection of its own** —
+it only reads the screener's own output files above. Safe to run in a second
+window alongside `--watch`, and safe to run even before the screener has
+started (shows "no data yet" instead of crashing).
+
+```
+python -X utf8 brain\mr_dashboard.py              # live view, refreshes every 5s
+python -X utf8 brain\mr_dashboard.py --interval 10 --top 20
+python -X utf8 brain\mr_dashboard.py --once       # one frame, for piping/logging
+```
+
+The `-X utf8` flag matters on Windows — without it, Python's default console
+codepage can't encode the box-drawing / star glyphs and the dashboard crashes
+on launch. `START_MR_DASHBOARD_ASCII.bat` sets this up for you.
+
+Panels: header (regime, VIX, session clock, data freshness with a STALE
+warning if the screener has stopped feeding it), live signals table (every
+STRETCHED/TRIGGER name right now), the full ranked table (live status
+overlaid on the last full scan), and a recent-transitions log.

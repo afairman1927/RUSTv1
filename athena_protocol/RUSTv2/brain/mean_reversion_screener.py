@@ -79,7 +79,8 @@ RUST_ROOT    = _HERE.parent                                # .../RUSTv2/
 REPORTS_DIR  = RUST_ROOT / "reports" / "SCREENER"
 JOURNAL_FILE = RUST_ROOT / "mean_reversion_journal.jsonl"
 TRIGGER_FILE = RUST_ROOT / "mean_reversion_triggers.jsonl"
-SNAPSHOT_FILE = RUST_ROOT / "_mean_reversion_state.json"   # matches _*_state.json gitignore pattern
+SNAPSHOT_FILE = RUST_ROOT / "_mean_reversion_state.json"       # matches _*_state.json gitignore pattern
+LIVE_PULSE_FILE = RUST_ROOT / "_mean_reversion_live_state.json"  # per-poll status, for mr_dashboard.py
 BRAIN_STATE  = RUST_ROOT / "_vix_brain_state.json"         # read-only regime tag source
 
 ET = zoneinfo.ZoneInfo("America/New_York")
@@ -899,6 +900,7 @@ def run_watch(args, ibd: IBData) -> None:
 
         regime = read_regime()
         quotes = ibd.fetch_quotes(sorted(daily_cache))
+        pulse_now: List[SymbolStats] = []
         for sym, bars in daily_cache.items():
             q = quotes.get(sym) or {}
             if not q.get("last"):
@@ -911,6 +913,7 @@ def run_watch(args, ibd: IBData) -> None:
                 s = analyze_symbol(bars, sector, kind, args.z_entry, args.timeout)
             except Exception:
                 continue
+            pulse_now.append(s)
             prev = last_status.get(sym, "NEUTRAL")
             if s.status != prev:
                 stamp = datetime.now(ET).strftime("%H:%M:%S")
@@ -936,6 +939,19 @@ def run_watch(args, ibd: IBData) -> None:
                     "regime": regime,
                 })
                 last_status[sym] = s.status
+
+        pulse_now.sort(key=lambda x: x.net_edge_per_year_pct, reverse=True)
+        try:
+            LIVE_PULSE_FILE.write_text(json.dumps({
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "regime": regime,
+                "watch_count": len(daily_cache),
+                "poll_interval_sec": max(args.interval, 60),
+                "symbols": [asdict(s) for s in pulse_now],
+            }, indent=2, default=str), encoding="utf-8")
+        except Exception as e:
+            print(f"[SCREENER] live-pulse write failed: {e}", file=sys.stderr)
+
         ibd.ib.sleep(max(args.interval, 60))
 
 
