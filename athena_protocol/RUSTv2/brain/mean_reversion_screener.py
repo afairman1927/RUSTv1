@@ -144,7 +144,10 @@ MIDCAPS = {
 
 # Hard exclusion list for --from-scanner merges: leveraged/inverse products
 # are outside account permissions (and poison mean-reversion stats anyway).
-LEVERAGED_BLACKLIST = {
+# Built-in set is the belt-and-suspenders floor; account_permissions.json
+# (repo root) is the shared place to ADD symbols. Union only -- the config
+# can never shrink this set, so a missing/broken file never widens perms.
+_BUILTIN_LEVERAGED_BLACKLIST = {
     "TQQQ", "SQQQ", "SOXL", "SOXS", "UVXY", "SVXY", "UVIX", "SVIX",
     "SPXU", "SPXL", "UPRO", "SDS", "SSO", "QLD", "QID", "TNA", "TZA",
     "UWM", "TWM", "LABU", "LABD", "JNUG", "JDST", "NUGT", "DUST",
@@ -152,6 +155,22 @@ LEVERAGED_BLACKLIST = {
     "YINN", "YANG", "BOIL", "KOLD", "UCO", "SCO", "ERX", "ERY",
     "TMF", "TMV", "TBT", "UBT", "VIXY", "VXX",
 }
+
+PERMISSIONS_FILE = RUST_ROOT / "account_permissions.json"
+
+
+def _load_leveraged_blacklist() -> set:
+    merged = set(_BUILTIN_LEVERAGED_BLACKLIST)
+    try:
+        cfg = json.loads(PERMISSIONS_FILE.read_text(encoding="utf-8"))
+        merged |= {str(s).upper().strip()
+                   for s in cfg.get("leveraged_blacklist", []) if s}
+    except Exception:
+        pass    # file is optional here; built-in set stands alone
+    return merged
+
+
+LEVERAGED_BLACKLIST = _load_leveraged_blacklist()
 
 # ---------------------------------------------------------------------------
 # Parameters (defaults; all overridable from the CLI)
