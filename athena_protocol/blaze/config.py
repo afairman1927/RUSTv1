@@ -31,11 +31,48 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv, find_dotenv
 
-# Repo root: three levels up from this file (blaze -> athena_protocol -> repo root)
+# REPO_ROOT: three levels up from this file
+# (blaze/ -> athena_protocol/ -> repo root)
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-load_dotenv(REPO_ROOT / ".env")
+
+
+def _locate_env() -> Path:
+    """
+    Load .env from the first location that exists, in priority order:
+      1. Explicit BLAZE_ENV_FILE env var (absolute path override)
+      2. REPO_ROOT/.env   (walks up from this file — worktree or main repo)
+      3. python-dotenv's find_dotenv() walking up from CWD
+      4. THE PUB/.env     (parent of RUSTv1 — where the sniper's creds live)
+    Returns the path actually loaded, or a synthetic Path if nothing found.
+    """
+    explicit = os.environ.get("BLAZE_ENV_FILE")
+    if explicit and Path(explicit).is_file():
+        load_dotenv(explicit, override=False)
+        return Path(explicit)
+
+    local_env = REPO_ROOT / ".env"
+    if local_env.is_file():
+        load_dotenv(local_env, override=False)
+        return local_env
+
+    walked = find_dotenv(usecwd=True)
+    if walked:
+        load_dotenv(walked, override=False)
+        return Path(walked)
+
+    # Fallback: parent of the RUSTv1 repo — matches the standalone sniper's
+    # convention (THE PUB/.env holds shared Public.com + Alpaca keys).
+    parent_env = REPO_ROOT.parent / ".env"
+    if parent_env.is_file():
+        load_dotenv(parent_env, override=False)
+        return parent_env
+
+    return local_env  # not found; return canonical path for error msgs
+
+
+ENV_FILE_LOADED = _locate_env()
 
 
 def _env_first(*names: str, default: str = "") -> str:
@@ -166,6 +203,7 @@ class BlazeConfig:
             "rate_limit_capacity": self.public_com.rate_limit_capacity,
             "signal_loop_sec": self.signal_loop_sec,
             "repo_root": str(REPO_ROOT),
+            "env_file_loaded": str(ENV_FILE_LOADED),
         }
 
 
