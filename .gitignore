@@ -16,6 +16,12 @@ warroom.json
 __pycache__/
 *.pyc
 
+# BLAZE runtime files (regenerated on each run)
+blaze_heartbeat.json
+blaze_status.json
+blaze_trades.json
+blaze_rate_override_audit.jsonl
+
 # Rust build artifacts
 athena_protocol/sniper/target/
 src-tauri/target/

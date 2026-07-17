@@ -26,6 +26,7 @@ __pycache__/
 
 # Ad-hoc one-shot probe / diagnostic scripts and their stdout/err (prefix _)
 _*.py
+!__init__.py
 _probe.out
 _probe.err
 
