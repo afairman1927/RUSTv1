@@ -27,6 +27,30 @@ blaze_brain.py  ---writes--->  blaze_heartbeat.json  <---reads---  blaze_health.
                                                           Dashboard @ http://localhost:8001
 ```
 
+## Public.com authentication (60-minute security window)
+
+Public.com issues **1-hour access tokens**. BLAZE refreshes the token at
+the **55-minute mark** (5-minute safety margin) so a stale token never
+reaches an outbound call. The token exchange itself consumes one token
+from the rate limiter — no bypass for auth.
+
+Flow (matches the standalone sniper at `PUBLIC_BOT_ATHENA\public_client.py`):
+
+```
+POST /userapiauthservice/personal/access-tokens
+  body:     {"validityInMinutes": 60, "secret": <PUBLIC_API_SECRET_KEY>}
+  response: {"accessToken": "..."}
+```
+
+The token then goes into `Authorization: Bearer <token>` on every
+brokerage call. If Public.com returns a 401 mid-session (clock drift,
+early revocation, etc.), BLAZE invalidates its cached token and retries
+once with a fresh one.
+
+Token metrics (`total_refreshes`, `total_refresh_failures`,
+`seconds_until_refresh`) are exposed on the monitoring dashboard so you
+can catch auth trouble immediately.
+
 ## The 10 req/sec rule
 
 Public.com's brokerage API caps at 10 requests/second. **BLAZE never breaks this ceiling under normal operation.** The rate limiter blocks (sleeps) when the token bucket is empty.
@@ -66,11 +90,19 @@ athena_protocol/blaze/
 
 ## Setup
 
-1. Copy credentials:
-   ```powershell
-   Copy-Item athena_protocol/blaze/.env.example .env
-   # then edit .env to fill in ALPACA_* and PUBLIC_COM_* keys
+1. Merge credentials into `.env` at repo root (matches the naming used
+   by your standalone Public.com sniper):
    ```
+   ALPACA_API_KEY=...
+   ALPACA_SECRET_KEY=...
+   ALPACA_ENDPOINT=https://paper-api.alpaca.markets
+   ALPACA_DATA_FEED=iex
+
+   PUBLIC_API_SECRET_KEY=...
+   PUBLIC_ACCOUNT_ID=...
+   ```
+   Legacy names (`ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY`,
+   `ALPACA_BASE_URL`, `PUBLIC_API_KEY`) are also accepted as fallbacks.
 
 2. Install deps:
    ```

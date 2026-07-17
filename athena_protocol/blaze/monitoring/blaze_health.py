@@ -73,21 +73,28 @@ def check_alpaca(alpaca: AlpacaMarketData) -> dict:
 
 
 def check_public_com(public_client: PublicComClient) -> dict:
-    """Rate-limited ping to Public.com. Consumes 1 token."""
+    """Rate-limited ping to Public.com. Consumes 1 token (+1 for token refresh if needed)."""
     if not public_client.config.is_configured:
-        return {"configured": False, "reachable": False, "reason": "no_credentials"}
+        return {
+            "configured": False,
+            "reachable": False,
+            "reason": "no_credentials",
+            "token": public_client.token_status(),
+        }
     try:
         public_client.ping()
         return {
             "configured": True,
             "reachable": True,
             "base_url": public_client.config.base_url,
+            "token": public_client.token_status(),
         }
     except PublicComError as e:
         return {
             "configured": True,
             "reachable": False,
             "reason": str(e)[:300],
+            "token": public_client.token_status(),
         }
 
 

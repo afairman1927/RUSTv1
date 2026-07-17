@@ -4,16 +4,23 @@ BLAZE Configuration
 
 Central config for BLAZE. Loads credentials from .env at repo root.
 
-Required environment variables (put in `.env` at repo root):
-    ALPACA_API_KEY_ID       - Alpaca API key (paper or live)
-    ALPACA_API_SECRET_KEY   - Alpaca API secret
-    ALPACA_BASE_URL         - Alpaca base URL (defaults to paper)
-    PUBLIC_COM_API_KEY      - Public.com brokerage API key
-    PUBLIC_COM_ACCOUNT_ID   - Public.com account identifier
-    PUBLIC_COM_BASE_URL     - Public.com API base URL
+Required environment variables (put in `.env` at repo root — matches the
+naming convention already used by your Public.com sniper):
 
-Optional:
-    BLAZE_RATE_OVERRIDE=1   - Emergency override flag (bypasses 10 req/sec)
+    ALPACA_API_KEY          - Alpaca API key (paper or live)
+    ALPACA_SECRET_KEY       - Alpaca API secret
+    ALPACA_ENDPOINT         - Alpaca base URL (defaults to paper)
+    ALPACA_DATA_FEED        - "iex" (free) or "sip" (paid)
+    PUBLIC_API_SECRET_KEY   - Public.com brokerage secret (60-min tokens)
+    PUBLIC_ACCOUNT_ID       - Public.com account identifier
+
+Optional / legacy fallbacks:
+    ALPACA_API_KEY_ID       - fallback name for ALPACA_API_KEY
+    ALPACA_API_SECRET_KEY   - fallback for ALPACA_SECRET_KEY
+    ALPACA_BASE_URL         - fallback for ALPACA_ENDPOINT
+    PUBLIC_API_KEY          - fallback for PUBLIC_API_SECRET_KEY
+    PUBLIC_COM_BASE_URL     - Public.com base URL override
+    BLAZE_RATE_OVERRIDE=1   - GME-emergency override (bypasses 10 req/sec)
     BLAZE_LOG_LEVEL         - Log level (DEBUG/INFO/WARNING/ERROR)
 """
 
@@ -31,18 +38,39 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 load_dotenv(REPO_ROOT / ".env")
 
 
+def _env_first(*names: str, default: str = "") -> str:
+    """Return the first non-empty env var among `names`, else `default`."""
+    for n in names:
+        val = os.getenv(n)
+        if val:
+            return val
+    return default
+
+
 @dataclass
 class AlpacaConfig:
-    """Alpaca API credentials + endpoints."""
+    """
+    Alpaca API credentials + endpoints. Reads env vars matching the
+    existing repo convention, with fallbacks to alternate names so this
+    works regardless of which naming the user's .env uses.
+    """
 
-    api_key: str = field(default_factory=lambda: os.getenv("ALPACA_API_KEY_ID", ""))
-    api_secret: str = field(default_factory=lambda: os.getenv("ALPACA_API_SECRET_KEY", ""))
+    api_key: str = field(
+        default_factory=lambda: _env_first("ALPACA_API_KEY", "ALPACA_API_KEY_ID")
+    )
+    api_secret: str = field(
+        default_factory=lambda: _env_first("ALPACA_SECRET_KEY", "ALPACA_API_SECRET_KEY")
+    )
     base_url: str = field(
-        default_factory=lambda: os.getenv(
-            "ALPACA_BASE_URL", "https://paper-api.alpaca.markets"
+        default_factory=lambda: _env_first(
+            "ALPACA_ENDPOINT",
+            "ALPACA_BASE_URL",
+            default="https://paper-api.alpaca.markets",
         )
     )
-    data_feed: str = "iex"  # "iex" (free) or "sip" (paid)
+    data_feed: str = field(
+        default_factory=lambda: os.getenv("ALPACA_DATA_FEED", "iex")
+    )
     stream_url: str = "wss://stream.data.alpaca.markets/v2/iex"
 
     @property
@@ -52,14 +80,22 @@ class AlpacaConfig:
 
 @dataclass
 class PublicComConfig:
-    """Public.com brokerage credentials + rate limit spec."""
+    """
+    Public.com brokerage credentials + rate limit spec.
 
-    api_key: str = field(default_factory=lambda: os.getenv("PUBLIC_COM_API_KEY", ""))
-    account_id: str = field(default_factory=lambda: os.getenv("PUBLIC_COM_ACCOUNT_ID", ""))
+    Matches the naming convention used by the standalone sniper at
+    C:\\Users\\afair\\THE PUB\\PUBLIC_BOT_ATHENA\\public_client.py so the
+    same .env works for both.
+    """
+
+    api_key: str = field(
+        default_factory=lambda: _env_first("PUBLIC_API_SECRET_KEY", "PUBLIC_API_KEY")
+    )
+    account_id: str = field(
+        default_factory=lambda: os.getenv("PUBLIC_ACCOUNT_ID", "")
+    )
     base_url: str = field(
-        default_factory=lambda: os.getenv(
-            "PUBLIC_COM_BASE_URL", "https://api.public.com"
-        )
+        default_factory=lambda: os.getenv("PUBLIC_COM_BASE_URL", "https://api.public.com")
     )
 
     # Rate limiter spec (10 req/sec is the HARD ceiling, non-negotiable)

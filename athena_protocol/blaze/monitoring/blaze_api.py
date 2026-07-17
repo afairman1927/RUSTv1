@@ -226,6 +226,10 @@ function render(s) {
       <h2>Public.com (execution)</h2>
       ${pill(p.reachable, p.reachable ? 'CONNECTED' : (p.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'))}
       <div class="row"><span class="k">Base URL</span><span class="v">${p.base_url || '—'}</span></div>
+      <div class="row"><span class="k">Has token</span><span class="v">${(p.token && p.token.has_token) ? 'yes' : 'no'}</span></div>
+      <div class="row"><span class="k">Next token refresh</span><span class="v">${(p.token && p.token.seconds_until_refresh != null) ? Math.round(p.token.seconds_until_refresh) + 's' : '—'}</span></div>
+      <div class="row"><span class="k">Token refreshes</span><span class="v">${(p.token && p.token.total_refreshes) || 0}</span></div>
+      <div class="row"><span class="k">Refresh failures</span><span class="v">${(p.token && p.token.total_refresh_failures) || 0}</span></div>
       ${p.reason ? `<div class="row"><span class="k">Reason</span><span class="v">${p.reason.slice(0, 60)}</span></div>` : ''}
     </div>
     <div class="card">
