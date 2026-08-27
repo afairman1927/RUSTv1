@@ -46,7 +46,9 @@ from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from ib_insync import IB, Index, Option, Future, util
+# 2026-07-02: imports now come from ib_conn (prefers maintained ib_async,
+# falls back to ib_insync). ResilientIB owns reconnect/resubscribe/escalation.
+from ib_conn import IB, Index, Option, Future, util, ResilientIB, IB_LIB
 
 # ?????? Logging ????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
 logging.basicConfig(
@@ -61,19 +63,25 @@ util.logToConsole(logging.WARNING)
 IB_HOST      = os.getenv("IB_HOST", "127.0.0.1")
 IB_PORT      = int(os.getenv("IB_PORT", "4002"))  # 4002=paper, 4001=live
 
-# 2026-06-11 fix: IB Gateway holds stale clientId slots for 60-180s after a
-# disconnect, returning misleading "Paper trading disclaimer" error 10141 when
-# the real cause is error 326 (clientId already in use). Randomize to bypass.
-# Env var GAP_BRAIN_CLIENT_ID still wins if explicitly set.
-import random as _random
-_DEFAULT_GAP_CLIENT_ID = str(_random.randint(500, 9499))
-IB_CLIENT_ID = int(os.getenv("GAP_BRAIN_CLIENT_ID", _DEFAULT_GAP_CLIENT_ID))
-print(f"[GAP] Using IB clientId = {IB_CLIENT_ID} (randomized to avoid ghost collisions)")
+# 2026-06-11 fix, superseded 2026-07-02: clientId handling moved into
+# ib_conn.ResilientIB, which draws a FRESH random id (500-9499) on every
+# (re)connect attempt. That beats the old once-per-launch randomization —
+# an in-process reconnect after a hard drop could still collide with the
+# ghost slot of its own previous id (error 326 masked as 10141).
+# GAP_BRAIN_CLIENT_ID env still wins if explicitly set.
+_env_cid = os.getenv("GAP_BRAIN_CLIENT_ID")
+IB_CLIENT_ID = int(_env_cid) if _env_cid else None   # None = randomize per attempt
 
 # Buffer hygiene constants (ported from vix_mean_revert_brain.py 2026-06-11)
 BB_SAMPLE_MIN_SEC     = 30    # min seconds between BB-buffer appends
 BB_SAMPLE_MAX_AGE_SEC = 120   # tick older than this is considered stale
 BB_DEDUP_EPS          = 1e-6  # identical-to-the-tick prints don't count
+
+# 2026-07-02: feed-silence HEALING. Past this many seconds of VIX silence
+# while quotes are expected (see _feed_expected_now), the brain forces a full
+# disconnect->reconnect->resubscribe cycle instead of warning forever.
+# This is the fix for the "VIX feed silent 100.1m" nights in _overnight_gap.err.
+FORCE_RECONNECT_AFTER_SEC = 300
 
 # 2026-06-04: paper-trading mode flag. True = send UDP to sniper -> IB Gateway.
 # Set to False to run "watch mode" (logs to JSON only, no broker orders).
@@ -81,7 +89,10 @@ BB_DEDUP_EPS          = 1e-6  # identical-to-the-tick prints don't count
 ENABLE_TRADING = os.getenv("GAP_ENABLE_TRADING", "1") not in ("0", "false", "False")
 
 UDP_IP        = os.getenv("ATHENA_UDP_IP", "127.0.0.1")
-UDP_RUST_PORT = int(os.getenv("UDP_RUST_PORT", "5007"))
+# 2026-07-02 CRITICAL FIX: this defaulted to 5007 (the RETIRED RUSTv1 engine
+# port) AND sent JSON. The live Rust sniper listens on 25005 and parses CSV -
+# so NO overnight signal ever reached the executor. Journal-only "trades".
+UDP_RUST_PORT = int(os.getenv("UDP_RUST_PORT", "25005"))
 
 ET = ZoneInfo("America/New_York")
 
@@ -170,8 +181,17 @@ COOLDOWN_SEC     = 900         # 15 min between entry attempts
 MAX_HOLD_HOURS   = 18          # Safety: close position after 18h if not already closed
 
 # ?????? V2TX / VSTOXX (Eurex) leg ???????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
-# Gate: set VSTOXX_ENABLED=0 to disable without code changes.
-VSTOXX_ENABLED = os.getenv("VSTOXX_ENABLED", "1") not in ("0", "false", "False")
+# Gate: set VSTOXX_ENABLED=1 to enable. Default OFF — V2TX is Eurex (EUR) vol
+# data that the account is not permissioned for; do not request it by default.
+VSTOXX_ENABLED = os.getenv("VSTOXX_ENABLED", "0") not in ("0", "false", "False")
+
+# ?????? Futures legs (VX / ES) ??????
+# Gate: set ATHENA_GAP_FUTURES=1 to enable VX (CFE) and /ES (CME) futures data.
+# Default OFF — the account is NOT permissioned to trade or receive data for
+# futures, so we must not even ATTEMPT to resolve/subscribe them (avoids IB
+# error spam and needless data-farm churn). With this off the gap strategy
+# falls back to VIX spot only and skips the ES bias.
+GAP_FUTURES_ENABLED = os.getenv("ATHENA_GAP_FUTURES", "0") not in ("0", "false", "False")
 
 # V2TX Bollinger band params (same as VIX leg — symmetric mean-reversion)
 V2TX_BB_PERIOD    = 20
@@ -217,6 +237,28 @@ def send_udp(signal: dict):
             s.sendto(payload, (UDP_IP, UDP_RUST_PORT))
     except Exception as e:
         log.warning(f"[UDP] Send failed: {e}")
+
+
+def _osi_local_symbol(side: str, strike: float, expiry: str) -> str:
+    """OCC local_symbol the sniper/IBKR expect: 'VIX   260709P00016000'."""
+    right = "P" if side.upper().startswith("P") else "C"
+    yymmdd = expiry[2:]                      # "20260709" -> "260709"
+    return f"{'VIX':<6s}{yymmdd}{right}{int(round(strike * 1000)):08d}"
+
+
+def send_sniper_signal(action: str, side: str, strike: float, expiry: str,
+                       limit_price: float, confidence: float = 1.0, qty: int = 1):
+    """Emit the CSV wire format the Rust sniper (UDP 25005) actually parses:
+    ACTION,OSI_SYMBOL,LIMIT_PRICE,CONFIDENCE,TIMESTAMP,QTY  (same as day brain).
+    Added 2026-07-02 - replaces the JSON-to-port-5007 sends that went nowhere."""
+    msg = (f"{action},{_osi_local_symbol(side, strike, expiry)},"
+           f"{limit_price:.2f},{confidence:.2f},{time.time()},{qty}")
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.sendto(msg.encode(), (UDP_IP, UDP_RUST_PORT))
+        log.info(f"[SIGNAL] {msg}")
+    except Exception as e:
+        log.warning(f"[SIGNAL] send failed: {e} -- msg={msg}")
 
 
 # ?????? Regime scoring ???????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
@@ -319,17 +361,32 @@ class OvernightPosition:
 class OvernightGapBrain:
 
     def __init__(self, force_entry_side: Optional[str] = None):
-        self.ib               = IB()
+        # 2026-07-02: connection owned by ResilientIB — auto-reconnect with
+        # backoff, resubscribe-on-reconnect, feed-silence healing, and
+        # watchdog escalation (_gw_cycle_request.json) when the Gateway is
+        # truly gone. self.ib stays valid: it's the manager's IB instance.
+        self.conn             = ResilientIB("overnight_gap",
+                                            client_id=IB_CLIENT_ID,
+                                            market_data_type=1)
+        self.ib               = self.conn.ib
         self.vix_buffer       = deque(maxlen=BB_PERIOD * 3)
         self.position: Optional[OvernightPosition] = None
         self.last_entry_time  = 0.0
         self.session_trades   = []
         self.force_entry_side = force_entry_side   # None = auto, "PUT"/"CALL" = manual
 
+        # 2026-07-06: durable session-tape throttle (School/tape/*.jsonl).
+        # State writes happen every 5s tick; tape samples every 30s is plenty
+        # for the counterfactual learner and keeps a night under ~1 MB.
+        self._last_tape_ts: float = 0.0
+
         # Buffer hygiene tracking (ported from vix_mean_revert_brain.py 2026-06-11)
         self.last_buffer_append_ts: float = 0.0
         self.last_buffer_value:     float = 0.0
         self.last_tick_ts:          float = 0.0
+        # 2026-07-02: feed LIVENESS anchor - advances on any fresh print, even
+        # byte-identical reprints (quiet tape != dead feed; see day brain fix).
+        self.last_feed_ts:          float = 0.0
         self.stale_feed:            bool  = False
         self.regime_break:          bool  = False
         self.regime_break_reason:   str   = ""
@@ -352,10 +409,33 @@ class OvernightGapBrain:
     # ?????? Connection ????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
 
     async def connect(self):
-        log.info(f"[GAP] Connecting to IB Gateway {IB_HOST}:{IB_PORT} clientId={IB_CLIENT_ID}...")
-        await self.ib.connectAsync(IB_HOST, IB_PORT, clientId=IB_CLIENT_ID, timeout=20)
+        # 2026-07-02: single-shot connectAsync replaced by ResilientIB.start().
+        # Registering subscribe_market_data means it re-runs after EVERY
+        # reconnect — market-data subscriptions do NOT survive a Gateway
+        # restart even when the process does. start() retries forever with
+        # backoff, so a 20:00 launch against a dead Gateway just waits.
+        self.conn.register("market_data", self.subscribe_market_data)
+        self.conn.add_reconnect_callback(self._after_reconnect)
+        log.info(f"[GAP] Connecting to IB Gateway {IB_HOST}:{IB_PORT} "
+                 f"(resilient, lib={IB_LIB})...")
+        await self.conn.start()
         log.info("[GAP] Connected.")
-        self.ib.reqMarketDataType(1)
+
+    def _after_reconnect(self):
+        """Post-reconnect grace: reset feed anchors so the silence detector
+        measures the NEW session instead of instantly re-kicking a connection
+        that just came back."""
+        self.last_tick_ts = time.time()
+        self.last_feed_ts = time.time()
+        self.stale_feed   = False
+        log.info("[GAP] reconnect complete — feed anchors reset, warming up")
+
+    def _feed_expected_now(self) -> bool:
+        """True when VIX quotes should be flowing for THIS brain's session
+        (GTH 20:15 -> 09:25 ET). Outside that — the 17:00-20:00 hard-dark,
+        the 09:25 halt, warm-up edges — silence is normal: warn, don't kick."""
+        t = datetime.now(ET).time()
+        return t >= dtime(20, 25) or t <= dtime(9, 20)
 
     # ── Contract auto-roll ────────────────────────────────────────────────────
     async def _resolve_front_month(self, sym: str, exchange: str) -> Optional[Future]:
@@ -398,27 +478,36 @@ class OvernightGapBrain:
         await self.ib.qualifyContractsAsync(vix)
         self._vix_tick = self.ib.reqMktData(vix, "", False, False)
 
-        # VX front-month futures — auto-roll via reqContractDetails
-        vxf = await self._resolve_front_month("VX", "CFE")
-        if vxf is not None:
-            try:
-                self._vx_tick = self.ib.reqMktData(vxf, "", False, False)
-                log.info(f"[GAP] Subscribed VX: {vxf.localSymbol}")
-            except Exception as e:
-                log.warning(f"[GAP] VX market data subscribe failed: {e} — using VIX spot only")
-        else:
-            log.warning("[GAP] VX futures unavailable — term-structure will use VIX spot only")
+        # VX (CFE) and /ES (CME) front-month futures — GATED OFF by default.
+        # Account is not permissioned for futures data/trading, so we do not
+        # even attempt to resolve or subscribe them (no IB error spam).
+        if GAP_FUTURES_ENABLED:
+            # VX front-month futures — auto-roll via reqContractDetails
+            vxf = await self._resolve_front_month("VX", "CFE")
+            if vxf is not None:
+                try:
+                    self._vx_tick = self.ib.reqMktData(vxf, "", False, False)
+                    log.info(f"[GAP] Subscribed VX: {vxf.localSymbol}")
+                except Exception as e:
+                    log.warning(f"[GAP] VX market data subscribe failed: {e} — using VIX spot only")
+            else:
+                log.warning("[GAP] VX futures unavailable — term-structure will use VIX spot only")
 
-        # /ES front-month futures — auto-roll via reqContractDetails
-        esf = await self._resolve_front_month("ES", "CME")
-        if esf is not None:
-            try:
-                self._es_tick = self.ib.reqMktData(esf, "", False, False)
-                log.info(f"[GAP] Subscribed ES: {esf.localSymbol}")
-            except Exception as e:
-                log.warning(f"[GAP] ES market data subscribe failed: {e} — skipping ES bias")
+            # /ES front-month futures — auto-roll via reqContractDetails
+            esf = await self._resolve_front_month("ES", "CME")
+            if esf is not None:
+                try:
+                    self._es_tick = self.ib.reqMktData(esf, "", False, False)
+                    log.info(f"[GAP] Subscribed ES: {esf.localSymbol}")
+                except Exception as e:
+                    log.warning(f"[GAP] ES market data subscribe failed: {e} — skipping ES bias")
+            else:
+                log.warning("[GAP] /ES futures unavailable — ES bias will be skipped")
         else:
-            log.warning("[GAP] /ES futures unavailable — ES bias will be skipped")
+            self._vx_tick = None
+            self._es_tick = None
+            log.info("[GAP] ATHENA_GAP_FUTURES=0 — VX/ES futures skipped (no perms); "
+                     "term-structure uses VIX spot only, ES bias off")
 
         # V2TX / VSTOXX index (Eurex) — optional; falls back to disabled on error
         if VSTOXX_ENABLED:
@@ -464,16 +553,19 @@ class OvernightGapBrain:
                 v = getattr(self._vx_tick, attr, None)
                 if v and not math.isnan(v) and v > 0:
                     return float(v)
-        # Overnight fallback: Databento /VX continuous (user's sub covers GLBX.MDP3)
-        try:
-            if not hasattr(self, '_dbn_fetcher') or self._dbn_fetcher is None:
-                from databento_fetcher import DatabentoFetcher
-                self._dbn_fetcher = DatabentoFetcher()
-            close = self._dbn_fetcher.get_latest_close("VX.c.0")
-            if close is not None and close > 0:
-                return float(close)
-        except Exception:
-            pass
+        # Overnight fallback: Databento /VX continuous futures (GLBX.MDP3).
+        # GATED OFF — account is not subscribed to the GLBX.MDP3 futures dataset,
+        # so these requests only 422. Enable with ATHENA_GAP_FUTURES=1.
+        if GAP_FUTURES_ENABLED:
+            try:
+                if not hasattr(self, '_dbn_fetcher') or self._dbn_fetcher is None:
+                    from databento_fetcher import DatabentoFetcher
+                    self._dbn_fetcher = DatabentoFetcher()
+                close = self._dbn_fetcher.get_latest_close("VX.c.0")
+                if close is not None and close > 0:
+                    return float(close)
+            except Exception:
+                pass
         return self._vix_spot()  # final fallback to spot
 
     def _es_chg_pct(self) -> float:
@@ -483,16 +575,18 @@ class OvernightGapBrain:
             prev = getattr(self._es_tick, "close", None)
             if last and prev and not math.isnan(last) and not math.isnan(prev) and prev > 0:
                 return 100.0 * (last - prev) / prev
-        # Overnight fallback: Databento /ES 6-hour change
-        try:
-            if not hasattr(self, '_dbn_fetcher') or self._dbn_fetcher is None:
-                from databento_fetcher import DatabentoFetcher
-                self._dbn_fetcher = DatabentoFetcher()
-            chg = self._dbn_fetcher.get_session_change_pct("ES.c.0")
-            if chg is not None:
-                return float(chg)
-        except Exception:
-            pass
+        # Overnight fallback: Databento /ES 6-hour change (GLBX.MDP3 futures).
+        # GATED OFF — no GLBX.MDP3 subscription. Enable with ATHENA_GAP_FUTURES=1.
+        if GAP_FUTURES_ENABLED:
+            try:
+                if not hasattr(self, '_dbn_fetcher') or self._dbn_fetcher is None:
+                    from databento_fetcher import DatabentoFetcher
+                    self._dbn_fetcher = DatabentoFetcher()
+                chg = self._dbn_fetcher.get_session_change_pct("ES.c.0")
+                if chg is not None:
+                    return float(chg)
+            except Exception:
+                pass
         return 0.0
 
     # ?????? V2TX / VSTOXX data helpers ??????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
@@ -575,6 +669,20 @@ class OvernightGapBrain:
         now = time.time()
         changed = abs(vix - self.last_buffer_value) > BB_DEDUP_EPS
         cadence_ok = (now - self.last_buffer_append_ts) >= BB_SAMPLE_MIN_SEC
+        # 2026-07-02: liveness vs buffer hygiene are SEPARATE concerns. Judge
+        # feed life by the IB ticker's own clock when available; a changed
+        # print from any source (incl. Yahoo fallback) also proves life.
+        _tt = getattr(self._vix_tick, "time", None) if self._vix_tick else None
+        if _tt is not None:
+            try:
+                _age = now - _tt.timestamp()
+                if _age <= 300:
+                    self.last_feed_ts = max(self.last_feed_ts, now - _age)
+                    self.stale_feed = False
+            except Exception:
+                pass
+        if changed:
+            self.last_feed_ts = now
         if changed and (cadence_ok or self.last_buffer_append_ts == 0):
             self.vix_buffer.append(vix)
             self.last_buffer_append_ts = now
@@ -593,9 +701,17 @@ class OvernightGapBrain:
         if not (self.ib is not None and self.ib.isConnected()):
             reasons.append("IB not connected")
         SILENT_THRESHOLD = max(180, 6 * BB_SAMPLE_MIN_SEC)
-        if self.last_tick_ts > 0 and (time.time() - self.last_tick_ts) > SILENT_THRESHOLD:
-            mins = (time.time() - self.last_tick_ts) / 60.0
+        _last_alive = max(self.last_feed_ts, self.last_tick_ts)
+        if _last_alive > 0 and (time.time() - _last_alive) > SILENT_THRESHOLD:
+            silent_for = time.time() - _last_alive
+            mins = silent_for / 60.0
             reasons.append(f"VIX feed silent {mins:.1f}m")
+            # 2026-07-02: don't just warn — HEAL. A half-dead socket still
+            # reports isConnected()=True, so only this detector knows the
+            # feed is deaf. kick() is rate-limited inside ResilientIB, so
+            # calling it from this 5s loop is safe.
+            if silent_for > FORCE_RECONNECT_AFTER_SEC and self._feed_expected_now():
+                self.conn.kick(f"VIX feed silent {mins:.1f}m")
         if reasons:
             new_reason = " | ".join(reasons)
             if not self.regime_break or new_reason != self.regime_break_reason:
@@ -785,6 +901,12 @@ class OvernightGapBrain:
             "es_bias":     sig.es_bias,
             "prior_trend": sig.prior_trend,
             "trading_enabled": ENABLE_TRADING,
+            # 2026-07-06: learner context (School/08 + School/14).
+            "intl_regime_at_entry": self._intl_regime_now(),
+            # The overnight plan ALWAYS resolves at the next RTH open -- an
+            # open position tonight is pending-by-design, not a loss. The
+            # learners must not score this trade before resolve_by.
+            "resolve_by": self._next_exit_iso(),
         }
         try:
             tf = TRADES_FILE
@@ -801,17 +923,9 @@ class OvernightGapBrain:
 
         # ?????? UDP signal to executor (gated by ENABLE_TRADING) ???????????????????????????????????????
         if ENABLE_TRADING:
-            send_udp({
-                "action":     "ENTER",
-                "side":       sig.recommended,
-                "strike":     strike,
-                "expiry":     expiry,
-                "strategy":   "OVERNIGHT_GAP",
-                "vix":        round(vix, 3),
-                "zscore":     round(z, 3),
-                "confidence": sig.confidence,
-                "premium_est": round(premium, 4),
-            })
+            send_sniper_signal("BUY", sig.recommended, strike, expiry,
+                               limit_price=premium,
+                               confidence=min(sig.confidence / 3.0, 1.0))
         else:
             log.info("[GAP] WATCH MODE - skipping UDP send (ENABLE_TRADING=False)")
 
@@ -856,6 +970,8 @@ class OvernightGapBrain:
             "es_bias":         pos.signal.es_bias,
             "prior_trend":     pos.signal.prior_trend,
             "confidence":      pos.signal.confidence,
+            # 2026-07-06: learner context (School/08 + School/14).
+            "intl_regime_at_entry": self._intl_regime_now(),
         }
         self.session_trades.append(trade)
 
@@ -874,15 +990,8 @@ class OvernightGapBrain:
             log.warning(f"[GAP] Trade save failed: {e}")
 
         if ENABLE_TRADING:
-            send_udp({
-                "action":   "EXIT",
-                "strategy": "OVERNIGHT_GAP",
-                "side":     pos.side,
-                "strike":   pos.strike,
-                "expiry":   pos.expiry,
-                "reason":   reason,
-                "pnl_est":  round(pnl, 5),
-            })
+            send_sniper_signal("SELL", pos.side, pos.strike, pos.expiry,
+                               limit_price=exit_premium)
 
         pnl_str = f"+{pnl:.4f}" if pnl >= 0 else f"{pnl:.4f}"
         log.info(
@@ -1102,6 +1211,10 @@ class OvernightGapBrain:
             "ts":              time.time(),
             "brain":           "overnight_gap",
             "connected":       self.ib.isConnected() if self.ib else False,
+            # 2026-07-02: ResilientIB telemetry (conn_lib, conn_connected,
+            # conn_reconnects_today, conn_consec_failures, ...) — read by
+            # ATHENA STATUS for the per-module FEED/CONN column.
+            **self.conn.status(),
             "trading_enabled": ENABLE_TRADING,
             "vix":             round(vix, 2),
             "vix_mean":        round(mean, 2)  if mean  else 0.0,
@@ -1138,6 +1251,33 @@ class OvernightGapBrain:
             # V2TX / VSTOXX leg
             "v2tx": self._v2tx_state_dict(),
         }
+        # -- Durable session tape tee (learner input; best-effort) -----------
+        # Throttled to 30s. Gives athena_learn_counterfactual a full-night
+        # replay source; the state file below is overwritten every 5s and
+        # therefore useless for that.
+        try:
+            now_ts = time.time()
+            if vix > 0 and mean and (now_ts - self._last_tape_ts) >= 30.0:
+                from session_tape import append_tape
+                append_tape("overnight", {
+                    "ts": now_ts,
+                    "t": datetime.now(ET).strftime("%H:%M"),
+                    "vix": round(vix, 2),
+                    "upper": round(upper, 2) if upper else 0.0,
+                    "lower": round(lower, 2) if lower else 0.0,
+                    "mean": round(mean, 2),
+                    "z": round(z, 3),
+                    "vx_front": round(self._vx_front(), 2),
+                    "contango": round(self._vx_front() - vix, 2),
+                    "regime": self._intl_regime_now(),
+                    "bb_period": BB_PERIOD,
+                    "bb_std_mult": BB_STD_MULT,
+                    "in_window": self._in_entry_window(),
+                    "has_position": self.position is not None,
+                })
+                self._last_tape_ts = now_ts
+        except Exception:
+            pass
         try:
             from pathlib import Path as _P
             root = _P(__file__).resolve().parent.parent  # ../ from brain/
@@ -1146,6 +1286,37 @@ class OvernightGapBrain:
                 _json.dump(state, f)
         except Exception as e:
             pass
+
+    def _next_exit_iso(self) -> str:
+        """ISO timestamp of the NEXT scheduled gap-exit (RTH open).
+
+        PM-window entries (evening) resolve tomorrow morning; AM-window
+        entries (pre-open) resolve this morning. Written to entry records
+        as `resolve_by` so the learners treat a still-open trade as
+        pending-by-design until this moment has passed.
+        """
+        from datetime import timedelta as _td
+        now = datetime.now(ET)
+        exit_t = dtime(EXIT_HH, EXIT_MM)
+        d = now.date() if now.time() < exit_t else (now + _td(days=1)).date()
+        return f"{d.isoformat()}T{EXIT_HH:02d}:{EXIT_MM:02d}:00"
+
+    def _intl_regime_now(self) -> str:
+        """Current intl regime from the tracker's on-disk mirror.
+
+        Best-effort: the overnight brain doesn't hold a UDP subscription to
+        the tracker, but the mirror file is always there. Stamped onto tape
+        samples and trade records so the learners can key results per regime
+        (School/08). Returns 'UNKNOWN' when unreadable/stale.
+        """
+        try:
+            from intl_regime_profile import read_mirror
+            d = read_mirror()
+            if d and (time.time() - float(d.get("ts", 0))) < 6 * 3600:
+                return str(d.get("regime", "UNKNOWN"))
+        except Exception:
+            pass
+        return "UNKNOWN"
 
     def _v2tx_state_dict(self) -> dict:
         """Serialise V2TX leg state for the dashboard JSON."""
@@ -1239,15 +1410,19 @@ class OvernightGapBrain:
         print("  Entry windows: 4:00-5:30 AM ET  |  3:30-4:15 PM ET")
         print("  Exit: Hard exit at 9:30 AM ET (RTH open explosion)")
         print("  International signals: VX futures + /ES direction")
-        print(f"  ClientID: {IB_CLIENT_ID}")
+        cid_desc = f"env:{IB_CLIENT_ID}" if IB_CLIENT_ID else "randomized per connect"
+        print(f"  ClientID: {cid_desc}  (lib={IB_LIB})")
         print("=" * 68)
         print()
 
-        await self.connect()
-        await self.subscribe_market_data()
+        await self.connect()   # subscribe_market_data now runs via ResilientIB
 
         tick_count = 0
         while True:
+            # 2026-07-02: backstop — if the disconnect event was ever missed,
+            # this notices the dead socket and starts the reconnect loop.
+            await self.conn.ensure_alive()
+
             # ── VIX leg ──────────────────────────────────────────────────────
             vix = self._vix_spot()
             self._update_buffer(vix)
@@ -1303,8 +1478,9 @@ class OvernightGapBrain:
                 except Exception as e:
                     log.warning(f"[GAP] Learn cycle failed (non-fatal): {e}")
                 log.info("[GAP] Self-shutdown. See you at 20:00 ET.")
-                if self.ib.isConnected():
-                    self.ib.disconnect()
+                # 2026-07-02: deliberate shutdown MUST go through the manager,
+                # otherwise the disconnect event would trigger auto-reconnect.
+                self.conn.shutdown()
                 return
 
             # ── VIX entry attempt in window ───────────────────────────────────
@@ -1346,8 +1522,8 @@ async def main():
         if brain.position:
             await brain.exit_position("manual shutdown")
     finally:
-        if brain.ib.isConnected():
-            brain.ib.disconnect()
+        # 2026-07-02: manager-aware shutdown (suppresses auto-reconnect).
+        brain.conn.shutdown()
 
 
 if __name__ == "__main__":

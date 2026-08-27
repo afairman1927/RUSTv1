@@ -51,6 +51,10 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, date, time as dtime
+# 2026-07-02 fix: the _BRAIN_STOP sentinel check in signal_loop uses bare
+# Path(), but this module only ever imported "Path as _Path" locally inside
+# functions — so the 09:15 launch died at boot with NameError. Global import.
+from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -83,7 +87,9 @@ _loop = asyncio.new_event_loop()
 asyncio.set_event_loop(_loop)
 
 from dotenv import load_dotenv
-from ib_insync import IB, Index, Future, Stock, util
+# 2026-07-02: imports now come from ib_conn (prefers maintained ib_async,
+# falls back to ib_insync). ResilientIB owns reconnect/resubscribe/escalation.
+from ib_conn import IB, Index, Future, Stock, util, ResilientIB, IB_LIB
 
 util.patchAsyncio()
 
@@ -115,10 +121,13 @@ IB_PORT      = int(os.getenv("IB_PORT", "4002"))  # paper Gateway Socket port (v
 # server-side error is 326 ("client id already in use"). To bypass ghost
 # collisions, default to a random clientId 500-9499 each launch. The env var
 # VIX_BRAIN_CLIENT_ID still wins if explicitly set.
-import random as _random
-_DEFAULT_CLIENT_ID = str(_random.randint(500, 9499))
-IB_CLIENT_ID = int(os.getenv("VIX_BRAIN_CLIENT_ID", _DEFAULT_CLIENT_ID))
-print(f"[BRAIN] Using IB clientId = {IB_CLIENT_ID} (randomized to avoid ghost collisions)")
+# 2026-07-02: clientId handling moved into ib_conn.ResilientIB, which draws a
+# FRESH random id (500-9499) on every (re)connect attempt — beats the old
+# once-per-launch randomization, whose reconnects could still hit the ghost
+# slot of their own previous id. VIX_BRAIN_CLIENT_ID env still wins if set.
+_env_cid = os.getenv("VIX_BRAIN_CLIENT_ID")
+IB_CLIENT_ID = int(_env_cid) if _env_cid else None   # None = randomize per attempt
+print(f"[BRAIN] IB clientId = {IB_CLIENT_ID if IB_CLIENT_ID else 'randomized per connect'}")
 
 # ?????? UDP Signal Bus (compatible with existing executor) ????????????????????????????????????
 UDP_IP        = os.getenv("ATHENA_UDP_IP", "127.0.0.1")
@@ -150,12 +159,32 @@ POSITION_CONTRACTS = 1       # contracts per fill (cash account, conservative)
 STOP_LOSS_PCT      = -0.99   # effectively disabled - PEAK_GIVE_BACK_FRAC is the exit
 COOLDOWN_SEC       = 180     # min time between successive entries (3 min)
 
+# 2026-08-03: Walk-forward freeze switch (see VALIDATION_REORDER doc).
+# ATHENA_FREEZE_PARAMS=1 pins every tunable at its coded default for the
+# whole session: bootstrap seeding, learned overrides, hot-patches, learner
+# size mults, and scanner-book size/confidence knobs are LOGGED as proposals
+# but never applied. Use while accumulating Stage-2/3 shadow evidence so the
+# >=200-trade sample belongs to ONE frozen configuration -- a forward test is
+# only out-of-sample if the parameters do not move underneath it.
+#
+# READ ONCE AT PROCESS START. Setting or clearing the env var while the brain
+# is running has NO effect until you restart it -- do not export it mid-session
+# and assume the day is frozen. The nightly learners read the env fresh per
+# run, so a mid-day change produces a half-frozen day: brain unfrozen, learner
+# frozen. Restart the brain after changing this.
+# Default 0 = behavior byte-for-byte unchanged.
+FREEZE_PARAMS = os.getenv("ATHENA_FREEZE_PARAMS", "0") == "1"
+
+
 # 2026-06-04: Historical bootstrap override.
 # If hist_day.json is present AND fresh (<6h old) AND ok=True, override
 # BB_STD_MULTIPLIER and COOLDOWN_SEC with the bootstrapper's suggestions.
 # Fails closed to the coded defaults above on any error.
 def _apply_historical_bootstrap():
     global BB_STD_MULTIPLIER, COOLDOWN_SEC
+    if FREEZE_PARAMS:
+        print("[FREEZE] historical bootstrap NOT applied (ATHENA_FREEZE_PARAMS=1)")
+        return
     try:
         import json as _json
         from datetime import datetime as _dt, timezone as _tz
@@ -190,9 +219,80 @@ def _apply_historical_bootstrap():
         print(f"[HIST] Bootstrap failed (keeping defaults): {_e}")
 
 _apply_historical_bootstrap()
+
+
+def _apply_learned_params() -> None:
+    """Apply learner bb_std_mult override from learned_overrides.json.
+
+    Called AFTER _apply_historical_bootstrap() so the learner takes precedence
+    over the bootstrap suggestion. Priority chain:
+      hardcoded default (1.5)
+        → hist_day.json suggestion if fresh   (_apply_historical_bootstrap)
+        → learned_overrides.json value        (this function)       ← highest
+
+    Fails closed: any error leaves BB_STD_MULTIPLIER at whatever the bootstrap
+    set (or the hardcoded default). Never raises.
+    """
+    global BB_STD_MULTIPLIER
+    if FREEZE_PARAMS:
+        print("[FREEZE] learned bb_std_mult NOT applied (ATHENA_FREEZE_PARAMS=1)")
+        return
+    try:
+        from brain.athena_learn import learned_bb_std_mult
+        bb = learned_bb_std_mult()
+        g_default = 1.5   # matches GUARDRAILS["bb_std_mult"]["default"]
+        if abs(bb - g_default) > 1e-4:   # only log when it actually differs
+            print(f"[LEARN] BB_STD_MULTIPLIER: {BB_STD_MULTIPLIER} -> {bb} (learned override)")
+        BB_STD_MULTIPLIER = bb
+    except Exception as _e:
+        print(f"[LEARN] learned param apply skipped ({_e}); keeping {BB_STD_MULTIPLIER}")
+
+
+_apply_learned_params()
 MAX_CONCURRENT     = 1       # cap on open positions (cash account: 1)
 DAILY_LOSS_LIMIT   = -300.0  # halt new entries for the day if realized P&L hits this
-MIN_BAND_WIDTH     =  0.50   # upper-lower must span ???0.50 VIX pts ??? blocks warm-up noise
+
+# ?????? Antigravity scanner integration ??????????????????????????????????????????????????????????????????????????????????????
+# The scanner (brain/antigravity_scanner.py) writes _antigravity_state.json with
+# the single best ALTERNATIVE play for when VIX mean-reversion is NOT in play.
+# VIX mean-reversion (this brain's proven edge) ALWAYS takes precedence: the
+# scanner path only acts on cycles where the VIX book is flat AND VIX is not
+# itself signalling. If the state file is missing or stale, we fall back to
+# VIX-only (never blocked) and let the watchdog revive the scanner.
+SCANNER_STATE_FILE = Path(__file__).resolve().parent.parent / "_antigravity_state.json"
+SCANNER_STALE_SEC  = 90      # state older than this = don't trust the plan
+
+# Intl regime overlay staleness / mirror self-heal (added 2026-07-30).
+# The UDP listener on 25010 can fail to bind (WinError 10048 when a previous
+# brain process still holds the port through a restart race). The old code
+# printed "using bootstrapped profile only" and then ran on the BOOT-TIME
+# profile forever -- silently ignoring every regime change, including the
+# GLOBAL_STRESS enable_trading=False kill switch. The tracker writes its JSON
+# mirror on the same cadence it broadcasts, so the file is an always-available
+# fallback that needs no socket. See _refresh_intl_from_mirror().
+INTL_STALE_SEC       = 180   # no UDP packet for this long = treat as stale
+INTL_MIRROR_POLL_SEC = 15    # rate-limit for the fallback disk read
+SCANNER_WARMUP_SEC = 180     # after state first goes fresh, wait this long before trusting it
+# Equity alternative firing is behind its OWN switch (independent of ENABLE_TRADING).
+# Default OFF: equities need their own exit management (scanner-z driven) that is
+# newer/less battle-tested than the VIX engine, so live equity fills stay opt-in.
+ENABLE_EQUITY      = os.getenv("ATHENA_ENABLE_EQUITY", "0") == "1"
+EQUITY_DOLLARS     = float(os.getenv("ATHENA_EQUITY_DOLLARS", "300"))  # $ per equity entry (cash acct)
+EQUITY_EXIT_Z      = -0.3    # exit long MR when z reverts back up to ~mean
+EQUITY_STOP_Z      = -3.0    # hard stop if it keeps falling past this z
+EQUITY_MAX_HOLD_MIN = 120    # time-stop for an equity MR position
+print(f"[BRAIN] ENABLE_EQUITY={ENABLE_EQUITY}  (set ATHENA_ENABLE_EQUITY=1 to route scanner equity plays)")
+# VIX trend-following (directional VIX option in the trend direction) is the OTHER
+# scanner alternative. It has its OWN switch + its OWN exit engine (trend exits,
+# not the mean-reversion exits). Default OFF: observe in watch mode first.
+ENABLE_VIX_TREND   = os.getenv("ATHENA_ENABLE_VIX_TREND", "0") == "1"
+TREND_STOP_PTS     = 1.5     # hard stop: VIX moved this many pts AGAINST us -> exit
+TREND_ARM_PTS      = 1.0     # favourable excursion needed before the trailing stop arms
+TREND_GIVEBACK_PTS = 0.75    # once armed, exit if we retrace this many pts from peak
+TREND_SLOPE_FLIP   = 0.02    # scanner VIX slope flips this far against us -> trend broken
+TREND_MAX_HOLD_MIN = 90      # time-stop for a VIX trend position
+print(f"[BRAIN] ENABLE_VIX_TREND={ENABLE_VIX_TREND}  (set ATHENA_ENABLE_VIX_TREND=1 to route scanner VIX trend plays)")
+MIN_BAND_WIDTH     =  0.25   # upper-lower must span ???0.50 VIX pts ??? blocks warm-up noise
 MIN_ENTRY_PREMIUM  =  0.10   # skip entry if option quote is below this ??? blocks zero/stale quotes
 MAX_VVIX           = 120.0   # block entries when vol-of-vol > 120 (mean-reversion breaks down)
 MIN_TERM_SLOPE     = -0.05   # block entries in deep backwardation (VIX3M - VIX) / VIX < -0.05
@@ -213,12 +313,20 @@ MIDDAY_END          = dtime(14,  0)
 REVERT_TICKS_OPEN   = 1   # open explosion: fast reversal, exit quickly
 REVERT_TICKS_ELEVEN = 5   # 11am spike: hold through 3-4 contractions
 REVERT_TICKS_MIDDAY = 4   # midday: multiple band re-tests
-REVERT_TICKS_DEFAULT= 3   # all other sessions
+REVERT_TICKS_DEFAULT= 4   # all other sessions (raised from 3 — allow more reversion time)
 
 # ????????? Peak-profit give-back guard ???????????????????????????????????????????????????????????????????????????????????????????????????
 # Once a trade peaks, don't let it give back more than this fraction
 # before exiting ??? prevents a winner turning into a loser on re-tests
-PEAK_GIVE_BACK_FRAC = 0.30   # exit if current pnl < peak * (1 - 0.30) ??? lock in gains faster
+PEAK_GIVE_BACK_FRAC = 0.30   # exit if current pnl < peak * (1 - 0.30) — lock in gains faster
+
+# Minimum hold time (minutes) before any profit-taking exit fires.
+# Prevents exits before enough premium has developed to clear the bid-ask
+# spread cost.  A 0.30 VIX-pt move at typical option delta ~0.15 = ~$0.045
+# premium gain — roughly 1.5x the typical $0.028 spread on a $0.29 option.
+# Stop-loss and EOD flatten are always exempt from this guard.
+# Override via env: ATHENA_MIN_HOLD_MIN=0 to disable.
+MIN_HOLD_MIN_BEFORE_EXIT = float(os.getenv("ATHENA_MIN_HOLD_MIN", "2.0"))
 
 # ????????? Trend filter (wait-and-watch in trending conditions) ????????????????????????
 # When VIX is trending (slope over recent buffer), delay entry by TREND_WATCH_MIN
@@ -324,6 +432,12 @@ class VolSnapshot:
     last_buffer_append_ts: float = 0.0
     last_buffer_value:     float = 0.0
     last_tick_ts:          float = 0.0   # epoch of the most recent CHANGED VIX print
+    # 2026-07-02 fix: feed LIVENESS is tracked separately from buffer appends.
+    # last_feed_ts advances on every FRESH IB print (ticker.time recent), even
+    # when the price is byte-identical. An unchanged price on a quiet tape is
+    # NOT a dead feed - judging silence off last_tick_ts caused false
+    # 'VIX feed silent' REGIME_BREAKs + needless forced reconnects during RTH.
+    last_feed_ts:          float = 0.0   # epoch of the most recent FRESH IB print (changed or not)
     stale_feed:            bool  = False # set True when the IB tick stops moving
 
     # Regime-break alarm: VIX flat while SPY tanking (or vice-versa) means our
@@ -446,9 +560,49 @@ class HypotheticalPosition:
     entry_regime:    str = "UNKNOWN"  # intl regime in force when the trade opened
 
 
+@dataclass
+class VixTrendPosition:
+    """A scanner-driven VIX trend-following option (long CALL in an up-trend, long
+    PUT in a down-trend). Carries side/expiry/strike so _osi_symbol() works on it.
+    Exits are TREND exits (trailing/hard stop on the underlying, trend-break via the
+    scanner slope, regime flip to mean-reversion, time-stop) — NOT the MR exits."""
+    side:           str       # "CALL" or "PUT"
+    expiry:         str       # YYYYMMDD
+    strike:         float
+    entry_premium:  float
+    entry_vix:      float
+    entry_time:     float
+    entry_slope:    float
+    confidence:     float
+    entry_regime:   str = "UNKNOWN"
+    peak_favorable: float = 0.0   # best in-our-favour VIX excursion seen (pts)
+    reason:         str = ""
+
+
+@dataclass
+class EquityPosition:
+    """A scanner-driven LONG equity mean-reversion position. Exits are driven by
+    the scanner's live per-symbol z-score (this brain does not subscribe to
+    equities), plus a hard z-stop and a time-stop."""
+    symbol:       str
+    qty:          int
+    entry_price:  float
+    entry_time:   float       # epoch seconds
+    entry_z:      float
+    confidence:   float
+    reason:       str
+    entry_regime: str = "UNKNOWN"   # intl regime at entry (for the school)
+
+
 class VixMeanRevertBrain:
     def __init__(self):
-        self.ib = IB()
+        # 2026-07-02: connection owned by ResilientIB — auto-reconnect with
+        # backoff, resubscribe-on-reconnect, feed-silence healing, watchdog
+        # escalation. self.ib stays valid: it's the manager's IB instance.
+        self.conn = ResilientIB("vix_brain",
+                                client_id=IB_CLIENT_ID,
+                                market_data_type=1)
+        self.ib = self.conn.ib
         self.snap = VolSnapshot()
         self.vix_ticker = None
         self.vvix_ticker = None
@@ -461,6 +615,11 @@ class VixMeanRevertBrain:
         self.vix_strikes: list = []               # available strikes for that expiry
         self.hypo_positions: list = []            # WATCH-MODE fake positions
         self.completed_hypo: list = []            # for end-of-session tally
+        # ?????? Antigravity scanner state ??????????????????????????????????????????????????????????????????????????????????
+        self.equity_positions: list = []          # open scanner-driven equity MR positions
+        self.vix_trend_positions: list = []        # open scanner-driven VIX trend positions
+        self._scanner_fresh_since: float = 0.0    # epoch the scanner state first went fresh (warmup)
+        self._scanner_last_warn:   float = 0.0     # rate-limit stale-scanner logging
         self.trend_watch_start: float = 0.0       # epoch when trend watch began
         self.daily_pnl:         float = 0.0       # realized premium P&L today (ET date)
         self._daily_pnl_date:   str   = ""        # ET date string for daily_pnl reset
@@ -484,6 +643,10 @@ class VixMeanRevertBrain:
         self.intl_profile: TradingProfile = default_profile_for(IntlRegime.UNKNOWN)
         self._intl_last_seq: int   = -1
         self._intl_last_ts:  float = 0.0
+        # Last time the stale-fallback re-read the on-disk mirror (rate-limit).
+        self._intl_mirror_poll_ts: float = 0.0
+        # True while running off the mirror because UDP has gone quiet.
+        self._intl_on_mirror: bool = False
         _boot = read_mirror()
         if _boot is not None:
             self.intl_regime  = regime_from_payload(_boot)
@@ -517,9 +680,32 @@ class VixMeanRevertBrain:
 
     # ?????? Connection / subscription ????????????????????????????????????????????????????????????????????????????????????????????????????????????
     async def connect(self):
-        await self.ib.connectAsync(IB_HOST, IB_PORT, clientId=IB_CLIENT_ID)
-        self.ib.reqMarketDataType(1)
-        print(f"[BRAIN] Connected to IB Gateway {IB_HOST}:{IB_PORT} (clientId={IB_CLIENT_ID})")
+        # 2026-07-02: single-shot connectAsync replaced by ResilientIB.start().
+        # Registering subscribe() means the full subscription set (VIX, VVIX,
+        # VIX3M, SPY + expiry resolve) re-runs after EVERY reconnect —
+        # subscriptions do NOT survive a Gateway restart.
+        self.conn.register("market_data", self.subscribe)
+        self.conn.add_reconnect_callback(self._after_reconnect)
+        await self.conn.start()
+        print(f"[BRAIN] Connected to IB Gateway {IB_HOST}:{IB_PORT} "
+              f"(clientId={self.conn.client_id}, lib={IB_LIB})")
+
+    def _after_reconnect(self):
+        """Post-reconnect grace: reset feed anchors so the silence detector
+        measures the NEW session instead of instantly re-kicking."""
+        self.snap.last_tick_ts = time.time()
+        self.snap.last_feed_ts = time.time()
+        print("[BRAIN] reconnect complete — feed anchors reset, warming up")
+
+    def _feed_expected_now(self) -> bool:
+        """True when VIX quotes should be flowing for the DAY session
+        (RTH 09:30 -> 16:15 ET, with warm-up/wind-down grace). Outside that,
+        silence is normal — warn, don't force reconnect cycles."""
+        now_et = datetime.now(ET)
+        if now_et.weekday() >= 5:
+            return False
+        t = now_et.time()
+        return dtime(9, 35) <= t <= dtime(16, 10)
 
     async def subscribe(self):
         # Spot VIX (the mean-reversion signal source)
@@ -696,9 +882,19 @@ class VixMeanRevertBrain:
 
         # Feed-silent window: 6x cadence (with 30s cadence -> 3 min of silence before alarm)
         SILENT_THRESHOLD = max(180, 6 * BB_SAMPLE_MIN_SEC)
-        if s.last_tick_ts > 0 and (time.time() - s.last_tick_ts) > SILENT_THRESHOLD:
-            mins = (time.time() - s.last_tick_ts) / 60.0
+        # 2026-07-02: measure silence against the last FRESH print (last_feed_ts),
+        # not the last CHANGED print (last_tick_ts). Quiet tape != dead feed.
+        _last_alive = max(s.last_feed_ts, s.last_tick_ts)
+        if _last_alive > 0 and (time.time() - _last_alive) > SILENT_THRESHOLD:
+            silent_for = time.time() - _last_alive
+            mins = silent_for / 60.0
             reasons.append(f"VIX feed silent {mins:.1f}m")
+            # 2026-07-02: don't just warn — HEAL. A half-dead socket still
+            # reports isConnected()=True; only this detector knows the feed
+            # is deaf. Past 300s of silence during RTH, force a full
+            # reconnect + resubscribe (rate-limited inside ResilientIB).
+            if silent_for > 300 and self._feed_expected_now():
+                self.conn.kick(f"VIX feed silent {mins:.1f}m")
 
         if len(s.spy_buffer) >= 10 and s.spy > 0:
             spy_hi = max(s.spy_buffer)
@@ -758,6 +954,11 @@ class VixMeanRevertBrain:
         v = latest(self.vix_ticker)
         age = tick_age(self.vix_ticker)
         feed_fresh = ib_live and age <= BB_SAMPLE_MAX_AGE_SEC
+        if feed_fresh:
+            # Ticker's own clock says the feed is alive - record it regardless
+            # of whether the print differs from the buffered value.
+            self.snap.last_feed_ts = now - age
+            self.snap.stale_feed = False
         if v and v > 0:
             self.snap.vix_spot = float(v)
             # Only feed the BB buffer when the print is genuinely new.
@@ -824,6 +1025,67 @@ class VixMeanRevertBrain:
             self.snap.bb_std_multiplier = multiplier * self.intl_profile.bb_std_multiplier_scale
 
     # ?????? Display ?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
+    def _refresh_intl_from_mirror(self, now: Optional[float] = None) -> None:
+        """Fall back to the on-disk intl mirror when the UDP feed goes quiet.
+
+        Why this exists (2026-07-30): the intl UDP listener binds 25010 exactly
+        once at boot, and on a bind failure the brain printed
+            "[INTL] listener bind failed (WinError 10048) -- using bootstrapped
+             profile only"
+        and then ran on the BOOT-TIME profile for the rest of the session. That
+        happened on 3 of 4 consecutive boots (a restart race: the previous brain
+        process still held the port), so the tracker's 511 regime transitions --
+        including 22 GLOBAL_STRESS events that set enable_trading=False --
+        never reached the overlay. The status line showed "(STALE)" but the
+        frozen profile was still being applied, so the failure was silent.
+
+        The tracker writes intl_regime_profile.json on the same cadence it
+        broadcasts, so the mirror is an always-available fallback that needs no
+        socket. This is a no-op while UDP is healthy, and rate-limited to one
+        disk read per INTL_MIRROR_POLL_SEC when it is not.
+        """
+        now = now if now is not None else time.time()
+        if (now - self._intl_last_ts) <= INTL_STALE_SEC:
+            self._intl_on_mirror = False      # UDP healthy -- nothing to do
+            return
+        if (now - self._intl_mirror_poll_ts) < INTL_MIRROR_POLL_SEC:
+            return                            # rate-limit disk reads
+        self._intl_mirror_poll_ts = now
+        try:
+            d = read_mirror()
+        except Exception as e:
+            print(f"[INTL] mirror re-read failed: {e}")
+            return
+        if not d:
+            return
+        try:
+            seq = int(d.get("seq", -1))
+        except (TypeError, ValueError):
+            return
+        if seq <= self._intl_last_seq:
+            return                            # nothing newer on disk
+        new_regime  = regime_from_payload(d)
+        new_profile = profile_from_payload(d)
+        udp_silent  = now - self._intl_last_ts
+        if new_regime != self.intl_regime:
+            print(f"[INTL] (mirror) {self.intl_regime.value} -> {new_regime.value}  "
+                  f"sz x{new_profile.position_size_mult:.2f} "
+                  f"z>={new_profile.signal_threshold_z:.2f} "
+                  f"sides={new_profile.allowed_sides} "
+                  f"trade={'ON' if new_profile.enable_trading else 'OFF'}  "
+                  f"[UDP silent {udp_silent:.0f}s -- recovered from mirror]")
+        elif not self._intl_on_mirror:
+            print(f"[INTL] UDP silent {udp_silent:.0f}s -- overlay now tracking "
+                  f"the on-disk mirror (seq={seq})")
+        self.intl_regime    = new_regime
+        self.intl_profile   = new_profile
+        self._intl_last_seq = seq
+        try:
+            self._intl_last_ts = float(d.get("ts", now))
+        except (TypeError, ValueError):
+            self._intl_last_ts = now
+        self._intl_on_mirror = True
+
     def print_status(self):
         s = self.snap
         z = s.vix_zscore
@@ -840,12 +1102,22 @@ class VixMeanRevertBrain:
         }.get(state, state)
         now_et = datetime.now(ET).strftime("%H:%M:%S ET")
 
+        self._refresh_intl_from_mirror()
+
         regime_label = self.regime_classifier.describe(self.current_regime)
         print(f"\n{'='*78}")
         print(f"  VIX Range-Box Mean Reversion -- {now_et}")
         print(f"  Regime:      {self.current_regime.value:<16}  [{regime_label}]")
         intl_age = (time.time() - self._intl_last_ts) if self._intl_last_ts else float('inf')
-        intl_stale_tag = " (STALE)" if intl_age > 180 else ""
+        if intl_age > INTL_STALE_SEC:
+            intl_stale_tag = " (STALE)"
+        elif self._intl_on_mirror:
+            # Fresh, but arriving via the disk mirror rather than UDP -- the
+            # overlay is live, the socket is not. Surfaced so a silently
+            # unbound listener is visible instead of looking perfectly healthy.
+            intl_stale_tag = " (via mirror)"
+        else:
+            intl_stale_tag = ""
         print(f"  Intl regime: {self.intl_regime.value:<16}  "
               f"sz??{self.intl_profile.position_size_mult:.2f} "
               f"z???{self.intl_profile.signal_threshold_z:.2f} "
@@ -906,6 +1178,12 @@ class VixMeanRevertBrain:
         try:
             from athena_learn import learned_size_mult
             learn_mult = float(learned_size_mult(regime))
+            if FREEZE_PARAMS:
+                # compute it anyway so the transcript records what the learner
+                # WOULD have sized, then discard it (freeze contract: logged,
+                # never applied)
+                self._log_frozen_proposal(f"size_mult[{regime}]", learn_mult, 1.0)
+                learn_mult = 1.0
         except Exception:
             learn_mult = 1.0
         qty = max(1, round(POSITION_CONTRACTS * intl_mult * learn_mult))
@@ -927,6 +1205,363 @@ class VixMeanRevertBrain:
             print(f"[SIGNAL] {msg}")
         except Exception as e:
             print(f"[SIGNAL ERROR] {e} ??? msg={msg}")
+
+    # ?????? Antigravity scanner: read / gate / route ????????????????????????????????????????????????????????
+    def _read_scanner_state(self):
+        """Load _antigravity_state.json -> (state, fresh). fresh = updated_epoch
+        within SCANNER_STALE_SEC. Never raises; a bad/missing file = (None|data, False)."""
+        try:
+            if not SCANNER_STATE_FILE.exists():
+                return None, False
+            data = json.loads(SCANNER_STATE_FILE.read_text(encoding="utf-8"))
+            age = time.time() - float(data.get("updated_epoch", 0.0))
+            return data, (age <= SCANNER_STALE_SEC)
+        except Exception:
+            return None, False
+
+    def _scanner_plan(self):
+        """The scanner's plan IFF fresh AND past its warmup window, else None.
+        Maintains the warmup timer and logs staleness (rate-limited). This NEVER
+        blocks VIX — a None simply means 'no alternative play considered'."""
+        state, fresh = self._read_scanner_state()
+        now = time.time()
+        if not fresh:
+            self._scanner_fresh_since = 0.0
+            if now - self._scanner_last_warn > 60:
+                self._scanner_last_warn = now
+                print("[SCANNER] state missing/stale ??? VIX-only this cycle "
+                      "(watchdog should revive antigravity_scanner.py).")
+            return None
+        if self._scanner_fresh_since == 0.0:
+            self._scanner_fresh_since = now
+            print(f"[SCANNER] state fresh ??? warming up {SCANNER_WARMUP_SEC}s "
+                  "before trusting its plan.")
+        if now - self._scanner_fresh_since < SCANNER_WARMUP_SEC:
+            return None
+        return state.get("plan")
+
+    def _scanner_symbol(self, symbol):
+        """Live per-symbol stats dict from the scanner (or None)."""
+        state, _ = self._read_scanner_state()
+        if not state:
+            return None
+        return (state.get("symbols") or {}).get(symbol)
+
+    def _vix_is_signalling(self) -> bool:
+        """True when the proven VIX edge wants this cycle (z beyond threshold or
+        price at/над a band). When True the scanner alt stands down / yields."""
+        try:
+            thr = float(self.intl_profile.signal_threshold_z)
+        except Exception:
+            thr = 1.5
+        try:
+            if abs(self.snap.vix_zscore) >= thr:
+                return True
+            if self.snap.bb_upper > 0 and (
+                self.snap.vix_spot >= self.snap.bb_upper or
+                self.snap.vix_spot <= self.snap.bb_lower):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _book_size_mult(self, book):
+        """School-learned sizing multiplier for a scanner book (1.0 if none).
+
+        FREEZE: learned_scanner.json is re-read from disk on every call, so
+        under a frozen session this knob would not merely differ from the
+        coded default -- it would MOVE mid-session whenever a learn run
+        rewrites the file. Frozen sessions return the coded 1.0 and log the
+        would-be value once per book."""
+        try:
+            from athena_learn import learned_book_size_mult
+            val = float(learned_book_size_mult(book))
+            if FREEZE_PARAMS:
+                self._log_frozen_proposal(f"size_mult[{book}]", val, 1.0)
+                return 1.0
+            return val
+        except Exception:
+            return 1.0
+
+    def _book_min_conf(self, book):
+        """School-learned confidence floor for a scanner book (None if unset).
+
+        FREEZE: same re-read-per-call hazard as _book_size_mult, and a
+        learned floor silently changes WHICH shadow trades get journaled --
+        which would contaminate the single-configuration sample the freeze
+        exists to protect. Frozen sessions use the coded default (None)."""
+        try:
+            from athena_learn import learned_book_min_conf
+            val = learned_book_min_conf(book)
+            if FREEZE_PARAMS:
+                self._log_frozen_proposal(f"min_conf[{book}]", val, None)
+                return None
+            return val
+        except Exception:
+            return None
+
+    def _log_frozen_proposal(self, name: str, would_be, coded) -> None:
+        """Log a learner proposal that the freeze suppressed -- once per
+        distinct value, so the shadow transcript records what the learner
+        WOULD have done without spamming every cycle."""
+        try:
+            seen = self._frozen_proposals
+        except AttributeError:
+            seen = self._frozen_proposals = {}
+        if seen.get(name) == would_be:
+            return
+        seen[name] = would_be
+        if would_be is not None and would_be != coded:
+            print(f"[FREEZE] would apply {name}={would_be} "
+                  f"(NOT applied; using {coded})")
+
+    def _send_equity_signal(self, action, symbol, limit_price, confidence, qty):
+        """UDP order to the sniper for an EQUITY. Short ticker -> the Rust router
+        maps it to STK/SMART automatically. Gated by ENABLE_TRADING AND ENABLE_EQUITY."""
+        if not (ENABLE_TRADING and ENABLE_EQUITY):
+            return
+        msg = f"{action},{symbol},{limit_price:.2f},{confidence:.2f},{time.time()},{qty}"
+        try:
+            self.udp.sendto(msg.encode(), (UDP_IP, UDP_RUST_PORT))
+            print(f"[SIGNAL-EQ] {msg}")
+        except Exception as e:
+            print(f"[SIGNAL-EQ ERROR] {e} ??? msg={msg}")
+
+    def _open_equity_position(self, plan):
+        symbol = plan.get("symbol")
+        price  = float(plan.get("entry_price") or 0.0)
+        if not symbol or price <= 0:
+            return
+        if any(p.symbol == symbol for p in self.equity_positions):
+            return  # don't stack the same name
+        qty = max(1, int((EQUITY_DOLLARS * self._book_size_mult("EQUITY")) // price))
+        stats = self._scanner_symbol(symbol) or {}
+        z = float(stats.get("z") or 0.0)
+        pos = EquityPosition(
+            symbol=symbol, qty=qty, entry_price=price, entry_time=time.time(),
+            entry_z=z, confidence=float(plan.get("confidence") or 0.0),
+            reason=plan.get("reason", ""),
+            entry_regime=(self.intl_regime.value if self.intl_regime else "UNKNOWN"),
+        )
+        self.equity_positions.append(pos)
+        self.last_signal_time = time.time()
+        self._send_equity_signal("BUY", symbol, price, pos.confidence, qty)
+        tag = "ENTER-EQ" if (ENABLE_TRADING and ENABLE_EQUITY) else "WOULD ENTER-EQ"
+        print(f"[{tag}] BUY {qty} {symbol} @ ${price:.2f} (z={z:+.2f} "
+              f"conf={pos.confidence:.2f}) | {pos.reason}")
+
+    def _close_equity_position(self, pos, reason):
+        stats = self._scanner_symbol(pos.symbol) or {}
+        price = float(stats.get("price") or pos.entry_price)
+        self._send_equity_signal("SELL", pos.symbol, price, pos.confidence, pos.qty)
+        pnl = (price - pos.entry_price) * pos.qty
+        pnl_pct = ((price - pos.entry_price) / pos.entry_price) if pos.entry_price else 0.0
+        tag = "EXIT-EQ" if (ENABLE_TRADING and ENABLE_EQUITY) else "WOULD EXIT-EQ"
+        print(f"[{tag}] SELL {pos.qty} {pos.symbol} @ ${price:.2f} "
+              f"(entry ${pos.entry_price:.2f} P&L ${pnl:+.2f}) | {reason}")
+        self._log_scanner_trade({
+            "book": "EQUITY",
+            "mode": "LIVE" if (ENABLE_TRADING and ENABLE_EQUITY) else "WATCH",
+            "symbol": pos.symbol, "side": "LONG",
+            "entry_regime": getattr(pos, "entry_regime", "UNKNOWN"),
+            "entry": round(pos.entry_price, 4), "exit": round(price, 4),
+            "pnl": round(pnl, 2), "pnl_pct": round(pnl_pct, 5),
+            "qty": pos.qty, "held_min": round((time.time() - pos.entry_time) / 60.0, 1),
+            "confidence": round(pos.confidence, 3), "exit_reason": reason,
+            "exit_ts": datetime.now(ET).isoformat(),
+        })
+        try:
+            self.equity_positions.remove(pos)
+        except ValueError:
+            pass
+
+    # ?????? VIX trend-following (directional VIX option) ????????????????????????????????????????????????????
+    def _send_vix_trend_signal(self, action, pos, limit_price):
+        """UDP order to the sniper for a VIX OPTION (OSI local_symbol -> CBOE OPT
+        route). Gated by ENABLE_TRADING AND ENABLE_VIX_TREND."""
+        if not (ENABLE_TRADING and ENABLE_VIX_TREND):
+            return
+        osi = self._osi_symbol(pos)
+        qty = self._sized_qty(getattr(pos, "entry_regime", "UNKNOWN"))
+        qty = max(1, int(round(qty * self._book_size_mult("VIX-TREND"))))
+        msg = f"{action},{osi},{limit_price:.2f},{pos.confidence:.2f},{time.time()},{qty}"
+        try:
+            self.udp.sendto(msg.encode(), (UDP_IP, UDP_RUST_PORT))
+            print(f"[SIGNAL-VT] {msg}")
+        except Exception as e:
+            print(f"[SIGNAL-VT ERROR] {e} ??? msg={msg}")
+
+    def _open_vix_trend_position(self, plan):
+        side = plan.get("side")
+        if side not in ("CALL", "PUT"):
+            return
+        if self.vix_trend_positions:
+            return  # one trend position at a time
+        if not self.target_expiry:
+            print("[VT] cannot open ??? target expiry not resolved.")
+            return
+        strike = self.pick_atm_strike(side)
+        if strike is None:
+            print("[VT] cannot open ??? no strike / VX-front unavailable.")
+            return
+        expiry_dt = datetime.strptime(self.target_expiry, "%Y%m%d").date()
+        dte = (expiry_dt - datetime.now(ET).date()).days
+        entry_cost, exit_est, spread, source = self._estimate_option_premium(side, strike, dte)
+        if entry_cost < MIN_ENTRY_PREMIUM:
+            print(f"[VT] blocked ??? premium ${entry_cost:.4f} < min ${MIN_ENTRY_PREMIUM:.2f} (stale quote).")
+            return
+        vstats = self._scanner_symbol("VIX") or {}
+        pos = VixTrendPosition(
+            side=side, expiry=self.target_expiry, strike=strike,
+            entry_premium=entry_cost, entry_vix=self.snap.vix_spot,
+            entry_time=time.time(), entry_slope=float(vstats.get("slope") or 0.0),
+            confidence=float(plan.get("confidence") or 0.0),
+            entry_regime=self.intl_regime.value, peak_favorable=0.0,
+            reason=plan.get("reason", ""),
+        )
+        self.vix_trend_positions.append(pos)
+        self.last_signal_time = time.time()
+        self._send_vix_trend_signal("BUY", pos, entry_cost)
+        tag = "ENTER-VT" if (ENABLE_TRADING and ENABLE_VIX_TREND) else "WOULD ENTER-VT"
+        print(f"[{tag}] BUY {side} VIX {strike:.1f} {self.target_expiry} @ ${entry_cost:.2f} "
+              f"[{source}] (VIX {self.snap.vix_spot:.2f} conf={pos.confidence:.2f}) | {pos.reason}")
+
+    def _close_vix_trend_position(self, pos, reason):
+        expiry_dt = datetime.strptime(pos.expiry, "%Y%m%d").date()
+        dte = (expiry_dt - datetime.now(ET).date()).days
+        _ec, exit_est, _sp, _src = self._estimate_option_premium(pos.side, pos.strike, dte)
+        self._send_vix_trend_signal("SELL", pos, exit_est)   # limit = bid (what we receive)
+        pnl = (exit_est - pos.entry_premium)
+        pnl_pct = (pnl / pos.entry_premium) if pos.entry_premium else 0.0
+        tag = "EXIT-VT" if (ENABLE_TRADING and ENABLE_VIX_TREND) else "WOULD EXIT-VT"
+        print(f"[{tag}] SELL {pos.side} VIX {pos.strike:.1f} @ ${exit_est:.2f} "
+              f"(entry ${pos.entry_premium:.2f} dPrem ${pnl:+.2f}) | {reason}")
+        self._log_scanner_trade({
+            "book": "VIX-TREND",
+            "mode": "LIVE" if (ENABLE_TRADING and ENABLE_VIX_TREND) else "WATCH",
+            "symbol": "VIX", "side": pos.side,
+            "entry_regime": getattr(pos, "entry_regime", "UNKNOWN"),
+            "entry": round(pos.entry_premium, 4), "exit": round(exit_est, 4),
+            "pnl": round(pnl, 4), "pnl_pct": round(pnl_pct, 5),
+            "strike": pos.strike, "held_min": round((time.time() - pos.entry_time) / 60.0, 1),
+            "confidence": round(pos.confidence, 3), "exit_reason": reason,
+            "exit_ts": datetime.now(ET).isoformat(),
+        })
+        try:
+            self.vix_trend_positions.remove(pos)
+        except ValueError:
+            pass
+
+    def _manage_vix_trend_exits(self, now):
+        """Trend exits for open VIX trend positions. Uses live VIX (self.snap) for
+        the move and the scanner's VIX slope / market_state for trend health."""
+        if not self.vix_trend_positions:
+            return
+        state, _fresh = self._read_scanner_state()
+        market_state = (state or {}).get("market_state", "")
+        vstats = ((state or {}).get("symbols") or {}).get("VIX") or {}
+        slope = vstats.get("slope")
+        cur = self.snap.vix_spot if self.snap.vix_spot > 0 else float(vstats.get("price") or 0.0)
+        for pos in list(self.vix_trend_positions):
+            if cur <= 0:
+                continue
+            favorable = (cur - pos.entry_vix) if pos.side == "CALL" else (pos.entry_vix - cur)
+            pos.peak_favorable = max(pos.peak_favorable, favorable)
+            held_min = (now - pos.entry_time) / 60.0
+            # 1) trend over: scanner says VIX is mean-reverting again -> hand back to MR
+            if market_state == "VIX_MEAN_REVERTING":
+                self._close_vix_trend_position(pos, "trend over (scanner -> VIX_MEAN_REVERTING)")
+            # 2) hard stop: VIX moved against us
+            elif favorable <= -TREND_STOP_PTS:
+                self._close_vix_trend_position(pos, f"hard stop {favorable:+.2f} <= -{TREND_STOP_PTS} pts")
+            # 3) trailing stop: armed after a real run, then gave back
+            elif pos.peak_favorable >= TREND_ARM_PTS and favorable <= pos.peak_favorable - TREND_GIVEBACK_PTS:
+                self._close_vix_trend_position(
+                    pos, f"trail: gave back {pos.peak_favorable - favorable:.2f} from peak {pos.peak_favorable:.2f}")
+            # 4) trend broke: scanner slope flipped against us
+            elif slope is not None and (
+                (pos.side == "CALL" and slope <= -TREND_SLOPE_FLIP) or
+                (pos.side == "PUT"  and slope >=  TREND_SLOPE_FLIP)):
+                self._close_vix_trend_position(pos, f"slope flip {slope:+.3f} against {pos.side}")
+            # 5) time stop
+            elif held_min >= TREND_MAX_HOLD_MIN:
+                self._close_vix_trend_position(pos, f"time-stop {held_min:.0f}m")
+
+    async def scanner_alt_loop(self):
+        """Scanner-driven ALTERNATIVE book, independent of signal_loop. VIX ALWAYS
+        wins: this never opens while a VIX position is open or while VIX is
+        signalling, and it flattens any equity the moment VIX wants the slot.
+        Equity exits run every cycle off the scanner's live z-score; VIX trend
+        positions are managed by their own trend-exit engine. Both books fire only
+        behind their own switches (ENABLE_EQUITY / ENABLE_VIX_TREND)."""
+        _last_plan_log = 0.0
+        while True:
+            await asyncio.sleep(SIGNAL_LOOP_SEC)
+            try:
+                now = time.time()
+
+                # ??? 1) Manage / yield open equity positions ??????????????????????????????????????????
+                yield_to_vix = bool(self.hypo_positions) or self._vix_is_signalling()
+                for pos in list(self.equity_positions):
+                    if yield_to_vix:
+                        self._close_equity_position(pos, "yielding slot to VIX")
+                        continue
+                    stats = self._scanner_symbol(pos.symbol) or {}
+                    z = stats.get("z")
+                    held_min = (now - pos.entry_time) / 60.0
+                    if z is not None and z >= EQUITY_EXIT_Z:
+                        self._close_equity_position(pos, f"reverted z={z:+.2f} >= {EQUITY_EXIT_Z}")
+                    elif z is not None and z <= EQUITY_STOP_Z:
+                        self._close_equity_position(pos, f"z-stop {z:+.2f} <= {EQUITY_STOP_Z}")
+                    elif held_min >= EQUITY_MAX_HOLD_MIN:
+                        self._close_equity_position(pos, f"time-stop {held_min:.0f}m")
+
+                # ??? 1b) Manage open VIX trend positions (trend exits, not MR) ????????????????
+                self._manage_vix_trend_exits(now)
+
+                # ??? 2) Consider a NEW alternative entry ????????????????????????????????????????????????
+                plan = self._scanner_plan()
+                if not plan or not plan.get("tradeable"):
+                    continue
+                if now - _last_plan_log > 60:
+                    _last_plan_log = now
+                    _bk = "EQUITY" if plan.get("strategy") == "EQUITY_MEAN_REVERT" else "VIX-TREND"
+                    _fl = self._book_min_conf(_bk)
+                    print(f"[SCANNER] best alt: {plan.get('strategy')} {plan.get('symbol')} "
+                          f"conf={plan.get('confidence')} ??? {plan.get('reason')} "
+                          f"| school[{_bk}] size x{self._book_size_mult(_bk):.2f} "
+                          f"minConf={_fl if _fl is not None else '-'}")
+
+                # VIX precedence + shared cash-account risk gates
+                if self.hypo_positions or self._vix_is_signalling():
+                    continue
+                if self.daily_pnl <= DAILY_LOSS_LIMIT:
+                    continue
+                if now - self.last_signal_time < COOLDOWN_SEC:
+                    continue
+                # shared cap across VIX-MR + equity + VIX-trend books (cash acct = 1)
+                if (len(self.hypo_positions) + len(self.equity_positions)
+                        + len(self.vix_trend_positions)) >= MAX_CONCURRENT:
+                    continue
+
+                strat = plan.get("strategy")
+                conf  = float(plan.get("confidence") or 0.0)
+                if strat == "EQUITY_MEAN_REVERT":
+                    floor = self._book_min_conf("EQUITY")
+                    if floor is not None and conf < floor:
+                        continue  # school raised the bar on this book (losing streak)
+                    if not self._is_rth():
+                        continue  # equities trade RTH only
+                    self._open_equity_position(plan)
+                elif strat == "VIX_TREND":
+                    floor = self._book_min_conf("VIX-TREND")
+                    if floor is not None and conf < floor:
+                        continue  # school raised the bar on this book
+                    if not self._vix_options_open():
+                        continue  # VIX options session gate (GTH / RTH / Curb)
+                    self._open_vix_trend_position(plan)
+            except Exception as e:
+                print(f"[SCANNER] alt-loop error (non-fatal): {e}")
 
     # ?????? Loops ???????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
     def _is_rth(self) -> bool:
@@ -1173,17 +1808,60 @@ class VixMeanRevertBrain:
                 "..", "vix_trades.json"
             )
         log_file = os.path.normpath(log_file)
+        trades = self._read_json_array_safe(log_file)
+        trades.append(trade_record)
+        self._atomic_write_json(log_file, trades)
+
+    def _log_scanner_trade(self, record):
+        """Append a completed scanner-book trade (equity MR / VIX trend) to
+        scanner_trades.json at the repo root. Kept SEPARATE from vix_trades.json
+        so the VIX regime learner is never polluted by other books' P&L.
+        The school (athena_learn) reads this to grade + tune each book."""
+        log_file = os.environ.get("ATHENA_SCANNER_TRADES_LOG") or self._root_path("scanner_trades.json")
+        trades = self._read_json_array_safe(log_file)
+        trades.append(record)
+        self._atomic_write_json(log_file, trades)
+
+    @staticmethod
+    def _read_json_array_safe(log_file):
+        """Read a JSON array, salvaging a truncated/unclosed file left by a kill
+        mid-write. Returns [] if absent or unrecoverable. Never raises."""
         try:
-            if os.path.exists(log_file):
-                with open(log_file, "r") as f:
-                    trades = json.load(f)
-            else:
-                trades = []
-            trades.append(trade_record)
-            with open(log_file, "w") as f:
-                json.dump(trades, f, indent=2)
+            if not os.path.exists(log_file):
+                return []
+            with open(log_file, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+            if not raw:
+                return []
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                s = raw.rstrip()
+                if s.endswith(","):
+                    s = s[:-1]
+                if not s.endswith("]"):
+                    s = s + "\n]"
+                data = json.loads(s)
+            return data if isinstance(data, list) else []
         except Exception as e:
-            print(f"[ERROR] Failed to log trade ({log_file}): {e}")
+            print(f"[WARN] could not read {log_file}: {e}")
+            return []
+
+    @staticmethod
+    def _atomic_write_json(log_file, obj):
+        """Write JSON to a temp file then os.replace() -- atomic on NTFS, so a
+        kill mid-write can never leave a truncated/unclosed log. Never raises."""
+        try:
+            tmp = f"{log_file}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(obj, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, log_file)
+            return True
+        except Exception as e:
+            print(f"[ERROR] atomic write failed ({log_file}): {e}")
+            return False
 
     # ?????? Dashboard state writers ?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
 
@@ -1196,10 +1874,18 @@ class VixMeanRevertBrain:
     def _write_brain_state(self):
         """Snapshot current brain state to _vix_brain_state.json for the dashboard."""
         s = self.snap
+        # Per-book LIVE/WATCH: LIVE means a real order is routed to the sniper;
+        # WATCH means the brain only logs "would enter" (order NOT sent).
+        mode_vixmr = "LIVE" if ENABLE_TRADING else "WATCH"
+        mode_eq    = "LIVE" if (ENABLE_TRADING and ENABLE_EQUITY) else "WATCH"
+        mode_vt    = "LIVE" if (ENABLE_TRADING and ENABLE_VIX_TREND) else "WATCH"
+
         positions = []
         for p in self.hypo_positions:
             pnl = (p.entry_vix - s.vix_spot) if p.side == "PUT" else (s.vix_spot - p.entry_vix)
             positions.append({
+                "book": "VIX-MR",
+                "mode": mode_vixmr,
                 "side": p.side,
                 "expiry": p.expiry,
                 "strike": p.strike,
@@ -1211,10 +1897,76 @@ class VixMeanRevertBrain:
                 "peak_pnl_vix": round(p.peak_pnl_vix, 2),
                 "entry_regime": p.entry_regime,
             })
+
+        # Scanner-driven EQUITY mean-reversion book.
+        equity_positions = []
+        for p in self.equity_positions:
+            st = self._scanner_symbol(p.symbol) or {}
+            cur = float(st.get("price") or p.entry_price)
+            cz  = st.get("z")
+            equity_positions.append({
+                "book": "EQUITY",
+                "mode": mode_eq,
+                "symbol": p.symbol,
+                "qty": p.qty,
+                "entry_price": round(p.entry_price, 2),
+                "cur_price": round(cur, 2),
+                "entry_z": round(p.entry_z, 2),
+                "cur_z": (round(cz, 2) if cz is not None else None),
+                "held_min": round((time.time() - p.entry_time) / 60.0, 1),
+                "pnl_usd": round((cur - p.entry_price) * p.qty, 2),
+                "confidence": round(p.confidence, 2),
+            })
+
+        # Scanner-driven VIX TREND book.
+        vix_trend_positions = []
+        for p in self.vix_trend_positions:
+            fav = (s.vix_spot - p.entry_vix) if p.side == "CALL" else (p.entry_vix - s.vix_spot)
+            vix_trend_positions.append({
+                "book": "VIX-TREND",
+                "mode": mode_vt,
+                "side": p.side,
+                "strike": p.strike,
+                "expiry": p.expiry,
+                "entry_vix": round(p.entry_vix, 2),
+                "cur_vix": round(s.vix_spot, 2),
+                "favorable_pts": round(fav, 2),
+                "peak_favorable": round(p.peak_favorable, 2),
+                "entry_premium": round(p.entry_premium, 2),
+                "held_min": round((time.time() - p.entry_time) / 60.0, 1),
+                "confidence": round(p.confidence, 2),
+            })
+
         session_wins = sum(1 for t in self.completed_hypo if t.get("pnl_vix", 0) > 0)
+
+        # School verdicts per book (from learned_scanner.json) for the dashboards.
+        books_learned = {}
+        try:
+            _ls = self._root_path("learned_scanner.json")
+            if os.path.exists(_ls):
+                with open(_ls, "r", encoding="utf-8") as f:
+                    _lsdoc = json.load(f)
+                for _bk, _bv in (_lsdoc.get("books", {}) or {}).items():
+                    _ov = _bv.get("overall", {}) or {}
+                    books_learned[_bk] = {
+                        "size_mult": _bv.get("size_mult"),
+                        "min_confidence": _bv.get("min_confidence"),
+                        "recommend_enable": _bv.get("recommend_enable"),
+                        "trades": _ov.get("trades"),
+                        "win_rate": _ov.get("win_rate"),
+                        "profit_factor": _ov.get("profit_factor"),
+                    }
+        except Exception:
+            pass
         state = {
             "ts": time.time(),
             "connected": self.ib.isConnected(),
+            # 2026-07-02: ResilientIB telemetry (conn_lib, conn_connected,
+            # conn_reconnects_today, conn_consec_failures, ...) — read by
+            # ATHENA STATUS for the per-module FEED/CONN column.
+            **self.conn.status(),
+            "last_tick_age_sec": round(time.time() - max(s.last_feed_ts, s.last_tick_ts), 1) if (s.last_feed_ts or s.last_tick_ts) else None,
+            "bb_last_change_age_sec": round(time.time() - s.last_tick_ts, 1) if s.last_tick_ts else None,
             "trading_enabled": ENABLE_TRADING,
             "vix": round(s.vix_spot, 2),
             "vix_mean": round(s.vix_mean, 2),
@@ -1235,13 +1987,16 @@ class VixMeanRevertBrain:
             "stale_feed": bool(s.stale_feed),
             "regime_break": bool(s.regime_break),
             "regime_break_reason": s.regime_break_reason,
-            "last_tick_age_sec": round(time.time() - s.last_tick_ts, 1) if s.last_tick_ts else None,
             "vix_stdev": round(s.vix_stdev, 4),
             # Cross-region vol filter visibility for the dashboard
             "xreg_last_check_sec_ago": round(time.time() - self._last_regional_check_ts, 1) if self._last_regional_check_ts else None,
             "xreg_last_decision": self._last_regional_decision,
             "target_expiry": self.target_expiry or "",
-            "positions": positions,
+            "positions": positions,                         # VIX-MR book (back-compat key)
+            "equity_positions": equity_positions,           # scanner equity MR book
+            "vix_trend_positions": vix_trend_positions,     # scanner VIX trend book
+            "books_mode": {"VIX-MR": mode_vixmr, "EQUITY": mode_eq, "VIX-TREND": mode_vt},
+            "books_learned": books_learned,
             "session_trades": len(self.completed_hypo),
             "session_wins": session_wins,
             "daily_pnl": round(self.daily_pnl, 2),
@@ -1266,7 +2021,16 @@ class VixMeanRevertBrain:
             print(f"[BRAIN] state write failed: {e}")
 
     def _append_vix_history(self):
-        """Append current VIX+BB snapshot to rolling history (max 300 entries)."""
+        """Append current VIX+BB snapshot to rolling history (max 300 entries).
+
+        2026-07-06: two fixes (School/14_overnight_analyzer_built.md):
+          1. Rolling file now written ATOMICALLY (tmp + os.replace) -- the old
+             bare open(...,'w') left _vix_bb_history.json truncated mid-write.
+          2. Every sample is also teed to the durable per-session JSONL tape
+             (School/tape/YYYY-MM-DD_day.jsonl) with intl-regime + live params
+             context, so the counterfactual learner can replay the FULL day,
+             not just the last ~2.5h. Tape failures never disturb trading.
+        """
         s = self.snap
         if s.vix_spot <= 0:
             return
@@ -1279,18 +2043,37 @@ class VixMeanRevertBrain:
             "mean": round(s.vix_mean, 2),
             "z": round(s.vix_zscore, 3),
         }
+        # -- Durable tape tee (learner input; best-effort, never raises) ------
+        try:
+            from session_tape import append_tape
+            tape_row = dict(entry)
+            tape_row.update({
+                "regime": getattr(self.intl_regime, "value", str(self.intl_regime)),
+                "vvix": round(getattr(s, "vvix", 0.0) or 0.0, 2),
+                "vx_front": round(getattr(s, "vx_front", 0.0) or 0.0, 2),
+                "bb_period": BB_PERIOD,
+                "bb_std_mult": round(getattr(s, "bb_std_multiplier", BB_STD_MULTIPLIER), 3),
+                "cooldown_sec": COOLDOWN_SEC,
+                "sig_z": round(getattr(self.intl_profile, "signal_threshold_z", 0.0), 3),
+            })
+            append_tape("day", tape_row)
+        except Exception:
+            pass
+        # -- Rolling dashboard buffer (atomic now) ----------------------------
         hist_file = self._root_path("_vix_bb_history.json")
         try:
+            hist = []
             if os.path.exists(hist_file):
-                with open(hist_file) as f:
-                    hist = json.load(f)
-            else:
-                hist = []
+                try:
+                    with open(hist_file) as f:
+                        hist = json.load(f)
+                except (json.JSONDecodeError, OSError):
+                    hist = []  # corrupt legacy buffer -- start fresh
             hist.append(entry)
             if len(hist) > 300:
                 hist = hist[-300:]
-            with open(hist_file, "w") as f:
-                json.dump(hist, f)
+            from session_tape import atomic_write_json
+            atomic_write_json(hist_file, hist)
         except Exception as e:
             print(f"[BRAIN] history write failed: {e}")
 
@@ -1311,10 +2094,13 @@ class VixMeanRevertBrain:
             for key, val in params.items():
                 cname = key.upper()
                 if cname in g and isinstance(g[cname], (int, float)):
-                    g[cname] = type(g[cname])(val)
+                    if not FREEZE_PARAMS:
+                        g[cname] = type(g[cname])(val)
                     changed.append(f"{cname}={val}")
             self._overrides_mtime = mtime
-            if changed:
+            if changed and FREEZE_PARAMS:
+                print(f"[FREEZE] would hot-patch (NOT applied): {', '.join(changed)}")
+            elif changed:
                 print(f"[OVERRIDE] Hot-patched: {', '.join(changed)}")
         except Exception as e:
             print(f"[OVERRIDE] Failed to load overrides: {e}")
@@ -1380,23 +2166,10 @@ class VixMeanRevertBrain:
         self.hypo_positions.append(pos)
         self.last_signal_time = time.time()
 
-        # 2026-06-04: log every ENTRY attempt to JSON BEFORE the broker send.
-        # This way, even if IBKR/UDP fails, the learner still sees the attempt.
-        self._log_trade_to_json({
-            "type":           "ENTRY",
-            "ts":             datetime.now(ET).isoformat(),
-            "strategy":       "MEAN_REVERT",
-            "side":           side,
-            "strike":         strike,
-            "expiry":         self.target_expiry,
-            "entry_vix":      round(self.snap.vix_spot, 3),
-            "entry_zscore":   round(self.snap.vix_zscore, 3),
-            "entry_premium":  round(entry_cost, 4),
-            "session":        session,
-            "entry_regime":   self.intl_regime.value,
-            "reason":         reason,
-            "trading_enabled": ENABLE_TRADING,
-        })
+        # 2026-06-28: entry-stub logging removed. Open positions live in
+        # _vix_brain_state.json; the learner ignores entry-only rows, so logging
+        # them only bloated vix_trades.json and left orphans. Completed trades
+        # are still logged on close in _close_hypo_position().
 
         self._send_signal("BUY", pos, entry_cost)   # limit = ask (what we pay)
         spread_info = f"bid={live_bid:.2f} ask={live_ask:.2f} spread={spread:.2f}" if source == "LIVE" else f"B-S={entry_cost:.2f} spread~{spread:.2f}"
@@ -1473,8 +2246,29 @@ class VixMeanRevertBrain:
         without firing real orders. Flip ENABLE_TRADING after observation."""
         _closed_logged = False
         _learn_ran_today = ""  # date string of last day we ran self-learn
+        _STOP_FLAG = Path(__file__).resolve().parent.parent / "_BRAIN_STOP"
         while True:
             await asyncio.sleep(SIGNAL_LOOP_SEC)
+
+            # 2026-07-02: backstop — if the disconnect event was ever missed,
+            # this notices the dead socket and starts the reconnect loop.
+            await self.conn.ensure_alive()
+
+            # ?????? External stop-sentinel ?????????????????????????????????????????????????????????????????????
+            # kill_day.ps1 and emergency procedures write _BRAIN_STOP in the
+            # project root.  Checked every SIGNAL_LOOP_SEC seconds so the brain
+            # exits cleanly without needing cross-session process termination.
+            if _STOP_FLAG.exists():
+                print(f"[BRAIN] Stop-sentinel detected ({_STOP_FLAG.name}). "
+                      "Shutting down cleanly.")
+                try:
+                    _STOP_FLAG.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                # 2026-07-02: deliberate shutdown goes through the manager,
+                # otherwise the disconnect event would trigger auto-reconnect.
+                self.conn.shutdown()
+                return  # exits signal_loop -> brain process exits
 
             # ?????? Self-shutdown at end of Curb session ????????????????????????????????????????????????????????????????????????
             # At 17:05 ET, after CURB_FLATTEN has cleared any positions,
@@ -1496,14 +2290,26 @@ class VixMeanRevertBrain:
                     from pathlib import Path as _Path
                     _sys.path.insert(0, str(_Path(__file__).resolve().parent))
                     from athena_learn import LearningEngine
-                    LearningEngine().learn_now()
+                    # FREEZE: learn_now() persists learned_overrides.json AND
+                    # the scanner-book knobs unconditionally. Left unguarded,
+                    # a frozen multi-day shadow run would move the knobs on
+                    # disk every evening -- the next frozen session reads them
+                    # back, so the >=200-trade sample would span several
+                    # configurations, and at unfreeze the brain would boot into
+                    # parameters tuned on the frozen period. Analysis still
+                    # runs and journals; only the write is suppressed. Mirrors
+                    # athena_learn_overnight.py's forced dry-run.
+                    if FREEZE_PARAMS:
+                        print("[FREEZE] EOD learn cycle running DRY -- "
+                              "no overrides will be written")
+                    LearningEngine(dry_run=FREEZE_PARAMS).learn_now()
                     print("[BRAIN] Learn cycle complete.")
                 except Exception as e:
                     print(f"[BRAIN] Learn cycle failed (non-fatal): {e}")
                 _learn_ran_today = _today_et
                 print("[BRAIN] Self-shutdown. See you at 09:15 ET tomorrow.")
-                if self.ib.isConnected():
-                    self.ib.disconnect()
+                # 2026-07-02: manager-aware shutdown (suppresses auto-reconnect).
+                self.conn.shutdown()
                 return  # exits signal_loop -> brain process exits
 
             # ?????? Market calendar guard (intra-loop) ??????????????????????????????????????????????????????????????????????????????
@@ -1616,9 +2422,21 @@ class VixMeanRevertBrain:
                     pos.inside_box_ticks = 0
 
 
-                # Peak give-back guard: if we had a real peak and gave too much back, take it
+                # Minimum-hold guard: skip all profit-taking exits until enough time
+                # has elapsed for premium to develop past the bid-ask spread cost.
+                # inside_box_ticks keeps counting so the exit fires on the first
+                # tick AFTER the hold window clears (no extra delay).
+                # Stop-loss (above) and EOD flatten are always exempt.
+                held_min = (time.time() - pos.entry_time) / 60.0
+                if held_min < MIN_HOLD_MIN_BEFORE_EXIT:
+                    continue
+
+                # Peak give-back guard: only engage after a meaningful move that
+                # can actually clear spread costs.  0.02 VIX was below the typical
+                # $0.028 spread on a $0.29 option; raised to 0.15 so we need a
+                # real move before taking early profit.
                 giving_back = (
-                    pos.peak_pnl_vix > 0.02 and
+                    pos.peak_pnl_vix > 0.15 and
                     curr_pnl < pos.peak_pnl_vix * (1.0 - PEAK_GIVE_BACK_FRAC)
                 )
                 if giving_back:
@@ -1639,6 +2457,12 @@ class VixMeanRevertBrain:
             # ?????? Entry logic: only on band breaks ??????????????????????????????????????????????????????????????????????????????
             # International regime overlay ??? kill switch + sizing/cooldown
             # 4th config layer: apply transition forecast when a regime is forming
+            # Self-heal: if the UDP feed has gone quiet (listener never bound,
+            # tracker restarted, packets dropped), fall back to the on-disk
+            # mirror so a frozen boot-time profile can never persist. No-op
+            # while UDP is healthy. See _refresh_intl_from_mirror().
+            self._refresh_intl_from_mirror(now)
+
             _trans = self.transition_forecast
             _eff_profile = self.intl_profile
             if (
@@ -1655,7 +2479,11 @@ class VixMeanRevertBrain:
             intl_max_concurrent = min(MAX_CONCURRENT, _eff_profile.max_concurrent)
             intl_cooldown_sec   = max(COOLDOWN_SEC,   _eff_profile.cooldown_sec)
 
-            if len(self.hypo_positions) >= intl_max_concurrent:
+            # Shared cash-account cap: count VIX + scanner equity positions.
+            # (scanner_alt_loop also flattens equities when VIX signals, so this
+            # is the belt-and-suspenders guard against ever exceeding the cap.)
+            if (len(self.hypo_positions) + len(self.equity_positions)
+                    + len(self.vix_trend_positions)) >= intl_max_concurrent:
                 continue
             if now - self.last_signal_time < intl_cooldown_sec:
                 continue
@@ -1847,16 +2675,31 @@ class VixMeanRevertBrain:
             AFT_RTH_FLATTEN_HH, AFT_RTH_FLATTEN_MM))
         print("="*72 + "\n")
 
-        await self.connect()
-        await self.subscribe()
+        await self.connect()   # subscribe() now runs via ResilientIB
         self.print_status()
 
-        await asyncio.gather(
-            self.status_loop(),
-            self.signal_loop(),
-            self.intl_profile_listener(),
-            self.transition_forecast_listener(),
-        )
+        # 2026-07-02: signal_loop owns shutdown (stop-sentinel + 16:20 EOD),
+        # but the old asyncio.gather() left the OTHER loops running after it
+        # returned -- a ZOMBIE process: status_loop kept writing state, the
+        # watchdog kept seeing a live process name, and the next morning's
+        # relaunch never happened. Now: first loop to exit cancels the rest.
+        tasks = [
+            asyncio.create_task(self.status_loop(),                  name="status_loop"),
+            asyncio.create_task(self.signal_loop(),                  name="signal_loop"),
+            asyncio.create_task(self.scanner_alt_loop(),             name="scanner_alt_loop"),
+            asyncio.create_task(self.intl_profile_listener(),        name="intl_listener"),
+            asyncio.create_task(self.transition_forecast_listener(), name="trans_listener"),
+        ]
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        # Real crashes must still crash loudly (logs + watchdog notice them).
+        for t in done:
+            exc = t.exception()
+            if exc is not None:
+                raise exc
+        print("[BRAIN] All loops stopped -- process exiting cleanly.")
 
 
 # ???????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
@@ -1933,8 +2776,68 @@ def _wait_for_market():
             delta -= chunk
 
 
+def _acquire_singleton_lock() -> bool:
+    """Prevent two brain instances from running simultaneously.
+
+    Uses a PID-file lock at _vix_brain.pid in the project root.
+    Returns True if this process should continue (we're the only one).
+    Returns False if another brain with the same script is already alive.
+
+    This is the root fix for duplicate trade execution caused by the
+    Athena Day Brain scheduled task AND Athena Watchdog v2 both launching
+    vix_mean_revert_brain.py in the same RTH session (see watchdog race
+    condition documented in nightly_briefing_2026-06-30.md).
+    """
+    import atexit
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    lock_path = _Path(__file__).resolve().parent.parent / "_vix_brain.pid"
+    try:
+        if lock_path.exists():
+            try:
+                existing_pid = int(lock_path.read_text().strip())
+                # Check if that PID is alive and is actually the brain
+                import psutil as _psutil
+                if _psutil.pid_exists(existing_pid):
+                    try:
+                        p = _psutil.Process(existing_pid)
+                        cmd = " ".join(p.cmdline() or [])
+                        if "vix_mean_revert_brain" in cmd:
+                            print(
+                                f"[BRAIN] Duplicate instance detected — "
+                                f"PID {existing_pid} is already running. "
+                                f"Exiting to prevent double-execution."
+                            )
+                            return False
+                    except (_psutil.NoSuchProcess, _psutil.AccessDenied):
+                        pass  # Process gone between pid_exists and Process() — we win
+            except (ValueError, OSError):
+                pass  # Stale / unreadable lock — overwrite it
+
+        lock_path.write_text(str(os.getpid()))
+
+        def _remove_lock():
+            try:
+                lock_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        atexit.register(_remove_lock)
+        return True
+
+    except Exception as _e:
+        # Fail open — don't block the brain if the lock system breaks
+        print(f"[BRAIN] Singleton lock check failed ({_e}); proceeding anyway.")
+        return True
+
+
 def main():
     """Entry point. Honors the market calendar, then runs the brain."""
+    import sys as _sys
+    if not _acquire_singleton_lock():
+        _sys.exit(0)
+
     _wait_for_market()
     brain = VixMeanRevertBrain()
     try:
@@ -1946,8 +2849,8 @@ def main():
         raise
     finally:
         try:
-            if brain.ib is not None and brain.ib.isConnected():
-                brain.ib.disconnect()
+            # 2026-07-02: manager-aware shutdown (suppresses auto-reconnect).
+            brain.conn.shutdown()
         except Exception:
             pass
 
