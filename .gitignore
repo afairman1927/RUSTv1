@@ -64,3 +64,28 @@ athena_protocol/_*.err.prev
 # ---- Scratch / reference material, not source -----------------------------
 athena_protocol/RUSTv2/copyyyyyyyyyy.txt
 *.pdf
+
+# ---- Generated analysis output (regenerate from source, never commit) ------
+backtest_results/
+athena_protocol/brain/backtest_results/
+athena_protocol/RUSTv2/mean_reversion_horizon.json
+athena_protocol/RUSTv2/mean_reversion_outcomes.json
+athena_protocol/RUSTv2/mean_reversion_thesis.json
+athena_protocol/RUSTv2/scanner_trades.json
+athena_protocol/RUSTv2/spread_capture_baseline.json
+athena_protocol/RUSTv2/spread_capture_journal.jsonl
+athena_protocol/RUSTv2/brain/learned_counterfactual.json
+athena_protocol/RUSTv2/brain/learned_scanner.json
+athena_protocol/RUSTv2/_spread_capture_snapshots/
+athena_protocol/RUSTv2/_backups/
+athena_protocol/RUSTv2/ERROR LOGS/
+athena_protocol/RUSTv2/public_sniper/_quote_stream/
+athena_protocol/RUSTv2/public_sniper/edge_report.html
+
+# ---- Session scratch, dumps, media ----------------------------------------
+athena_protocol/RUSTv2/brain/_flapfix_diff.txt
+athena_protocol/RUSTv2/dispatch_log_*.txt
+athena_protocol/RUSTv2/files.zip
+athena_protocol/VIX.TASTY.TRANSCRIPT
+gemini-code-backtest_Driver.py
+saved.jpg
