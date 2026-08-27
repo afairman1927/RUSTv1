@@ -129,7 +129,23 @@ IB_HOST          = os.getenv("IB_HOST", "127.0.0.1")
 IB_PORT          = int(os.getenv("IB_PORT", "4002"))
 # Distinct from vix_mean_revert_brain (128) and any sector brain (126).
 # Stays inside IB Gateway's 32-client cap.
-CLIENT_ID        = int(os.getenv("INTL_TRACKER_CLIENT_ID", "142"))
+# 2026-07-02: default changed to None (= fresh RANDOM id per connect attempt,
+#   drawn by ib_conn.ResilientIB) to dodge ghost-slot 10141 with DUPLICATE
+#   trackers.
+# 2026-07-07: REVERTED to a stable id. With a single, stack-guarded tracker
+#   instance the random-id-per-reconnect was itself the bug behind the "dead /
+#   stuck UNKNOWN" symptom: after the nightly ~23:55 IBC/Gateway restart the
+#   tracker reconnected under a NEW clientId, so IB saw a "competing live
+#   session" against its own still-live prior market-data session -> Error
+#   10197 on EVERY symbol -> permanent tick drought -> forced UNKNOWN. Each
+#   kick drew yet another id, so it never reclaimed the line (see
+#   _intl_tracker.err 2026-07-06 23:48+: connect 6991 fed data all afternoon,
+#   reconnect to 9335 at the restart -> 10197 storm). A STABLE id reconnects AS
+#   the same client, so IB hands the data line back instead of blocking it.
+#   142 is the tracker's reserved id (sniper=100, sector=126, brain=128).
+#   INTL_TRACKER_CLIENT_ID env still wins.
+_env_cid         = os.getenv("INTL_TRACKER_CLIENT_ID")
+CLIENT_ID        = int(_env_cid) if _env_cid else 142
 REFRESH_SEC      = float(os.getenv("ATHENA_INTL_REFRESH_SEC", "10"))
 RETURN_LOOKBACK  = 60     # number of refresh samples for rolling return / z-score
                           # ~10 min @ 10s refresh — short enough to catch regime
@@ -245,6 +261,15 @@ def _evidence_is_degenerate(evidence: dict) -> bool:
 # conclude the subscriptions are dead and need to be re-issued.
 TICK_DROUGHT_SEC = 5.0 * REFRESH_SEC
 
+# 2026-07-02 (evening fix): minimum TOTAL drought before the tracker may
+# escalate past resubscribing to a full socket reconnect. The morning
+# version kicked after ~150s, which at quiet hours (premarket, thin
+# delayed feeds) is a NORMAL tick gap — so the tracker reconnect-looped
+# every ~3 min, burning a fresh random clientId per cycle (the wall of
+# "Client NNNN" tabs in the Gateway log; tabs are history, not live
+# clients). Resubscribing stays cheap and frequent; socket cycles are rare.
+KICK_DROUGHT_MIN_SEC = 600.0
+
 
 # ── Per-symbol rolling state ─────────────────────────────────────────────────
 
@@ -331,7 +356,14 @@ class IntlRegimeClassifier:
     TLT_FIRM_BID    =  0.005
     UUP_FIRM        =  0.003
     UUP_STRESS_Z    =  1.50      # z-score, not return
-    DISPERSION_THRESH = 0.012    # 1.2% spread between best/worst region
+    # GLOBAL_DECOUPLE dispersion band — Schmitt trigger (2026-07-07). A single
+    # bare threshold made the regime chatter every time regional dispersion
+    # grazed 1.2% (RISK_ON<->DECOUPLE ~2.6k flips/day). Now: LATCH into DECOUPLE
+    # once dispersion >= ENTER, and stay there until it falls below EXIT. The
+    # dead-band between the two is where the flap used to live.
+    DISPERSION_ENTER  = float(os.getenv("ATHENA_INTL_DISPERSION_ENTER", "0.012"))  # enter DECOUPLE at 1.2% spread
+    DISPERSION_EXIT   = float(os.getenv("ATHENA_INTL_DISPERSION_EXIT",  "0.008"))  # hold until spread < 0.8%
+    DISPERSION_THRESH = DISPERSION_ENTER   # back-compat alias (unused by rules)
     DEFAULT_HYSTERESIS_LEN = 3
 
     def __init__(self, hysteresis_len: int = DEFAULT_HYSTERESIS_LEN,
@@ -342,6 +374,10 @@ class IntlRegimeClassifier:
         # Last regime classified while the tape was NOT in the noise floor.
         # Flat tape holds this instead of flip-flopping on quantisation noise.
         self._last_stable: IntlRegime = IntlRegime.UNKNOWN
+        # GLOBAL_DECOUPLE Schmitt-trigger latch (2026-07-07). True while the
+        # dispersion regime is engaged; only clears when dispersion drops below
+        # DISPERSION_EXIT. See _raw_classify.
+        self._decouple_latched: bool = False
 
     # ── Public API ──────────────────────────────────────────────────────────
 
@@ -462,6 +498,15 @@ class IntlRegimeClassifier:
                     break
         dispersion = (max(region_returns) - min(region_returns)) if len(region_returns) >= 3 else 0.0
 
+        # Schmitt-trigger latch for GLOBAL_DECOUPLE (2026-07-07). Enter above
+        # ENTER, hold until below EXIT; in the dead-band we keep the prior
+        # state. This is what stops dispersion grazing the line from flapping
+        # RISK_ON<->DECOUPLE. Updated every pass, before the decision tree.
+        if dispersion >= self.DISPERSION_ENTER:
+            self._decouple_latched = True
+        elif dispersion < self.DISPERSION_EXIT:
+            self._decouple_latched = False
+
         # Fast-danger signals — computed every pass, kept OUT of the noise-floor
         # / degenerate return-set so they can never be masked by it.
         vol_spike, vol_ratio = self._vol_spike(syms)
@@ -481,6 +526,7 @@ class IntlRegimeClassifier:
             "emb_ret_n":    round(emb, 5),
             "gld_ret_n":    round(gld, 5),
             "dispersion":   round(dispersion, 5),
+            "decouple_latched": self._decouple_latched,
             "vol_ratio":    vol_ratio,
             "vol_spike":    vol_spike,
             "corr_eq_usd":  (round(corr_eq_usd, 3) if corr_eq_usd is not None else None),
@@ -524,8 +570,8 @@ class IntlRegimeClassifier:
                 and eem <= self.EQ_RED and emb <= self.CREDIT_RED):
             return IntlRegime.USD_STRESS, evidence
 
-        # 4. GLOBAL_DECOUPLE — regional dispersion
-        if dispersion >= self.DISPERSION_THRESH:
+        # 4. GLOBAL_DECOUPLE — regional dispersion (hysteresis-latched, see above)
+        if self._decouple_latched:
             return IntlRegime.GLOBAL_DECOUPLE, evidence
 
         # 5. RECOVERY_RALLY — credit + EM bid while USD soft, but EFA still
@@ -623,6 +669,24 @@ class IntlRegimeTracker:
         # Last time we issued a resubscribe — rate-limit to avoid hammering
         # IB Gateway if the drought is genuinely persistent (gateway down etc).
         self._last_resub_ts: float = 0.0
+        # 2026-07-02: ResilientIB manager (created in connect_ib; None in
+        # dry-run). Consecutive resubscribe attempts that did NOT cure the
+        # drought — past 2, resubscribing clearly isn't enough and we escalate
+        # to a full socket reconnect via self.conn.kick().
+        self.conn = None
+        self._drought_resub_count: int = 0
+        # 2026-07-03: kicks (full reconnects) issued while the drought
+        # persisted, without a real tick arriving since. A kick gets a fresh
+        # clientId against the SAME Gateway session, so it can fix a dead
+        # socket but NOT a server-side "competing live session" hold
+        # (Error 10197 — seen on EVERY symbol, thousands of times, in
+        # _intl_tracker.err while modreq_count stayed 0 all day: the
+        # required roles — EFA/EEM/UUP/HYG — never accumulated the 10
+        # samples needed to leave warming_up because kicks kept "succeeding"
+        # without ever curing the drought). Second+ kick without a cure
+        # escalates straight to a Gateway cycle request instead of kicking
+        # forever. Reset only when a real tick arrives (see _pull_prices).
+        self._kicks_since_tick: int = 0
 
     # ── Boot ────────────────────────────────────────────────────────────────
 
@@ -639,31 +703,44 @@ class IntlRegimeTracker:
         if self.dry_run:
             logging.info("[INTL] dry-run mode — skipping IB connection")
             return
-        from ib_insync import IB  # local import
-        self.ib = IB()
-        await self.ib.connectAsync(IB_HOST, IB_PORT, clientId=CLIENT_ID)
-        # Force DELAYED-or-LIVE (type 3): when the account has live entitlement
-        # for a symbol the gateway still serves live ticks, but for symbols
-        # without entitlement (international ETFs, indices, etc. on a paper
-        # account) we get 15-minute delayed ticks instead of silently nothing.
-        # That ~15-min lag is irrelevant for cross-asset regime classification.
-        # Previously we left the data type at the gateway default, which on a
-        # paper account meant LIVE-only — and unentitled symbols never produced
-        # last/bid/ask, only the stale prior-day `close`.  That poisoned the
-        # rolling buffer with a constant and pinned every *_ret_n at 0.0.
-        try:
-            self.ib.reqMarketDataType(3)
-        except Exception as e:
-            logging.warning("[INTL] reqMarketDataType(3) failed: %s", e)
+        # 2026-07-02: single-shot connectAsync replaced by ResilientIB —
+        # auto-reconnect with backoff, resubscribe-on-reconnect, and watchdog
+        # escalation. Keeps mktDataType=3 (DELAYED-or-LIVE): symbols without
+        # live entitlement on a paper account get 15-min delayed ticks instead
+        # of silently nothing; the ~15-min lag is irrelevant for cross-asset
+        # regime classification, and the manager re-applies it on EVERY
+        # reconnect (the old code only set it once at boot).
+        from ib_conn import ResilientIB, IB_LIB  # local import
+        self.conn = ResilientIB("intl_tracker",
+                                client_id=CLIENT_ID,
+                                market_data_type=3)
+        self.ib = self.conn.ib
+        self.conn.register("universe", self.subscribe)
+        self.conn.add_reconnect_callback(self._after_reconnect)
+        await self.conn.start()
         logging.info(
-            "[INTL] connected to IB Gateway %s:%s (clientId=%s, mktDataType=3 delayed-or-live)",
-            IB_HOST, IB_PORT, CLIENT_ID,
+            "[INTL] connected to IB Gateway %s:%s (clientId=%s, lib=%s, "
+            "mktDataType=3 delayed-or-live)",
+            IB_HOST, IB_PORT, self.conn.client_id, IB_LIB,
         )
+
+    def _after_reconnect(self) -> None:
+        """Post-reconnect grace: reset drought anchors so the tick-drought
+        detector measures the NEW session instead of instantly re-firing."""
+        self._last_nonnull_tick_ts = time.time()
+        self._last_resub_ts = 0.0
+        self._drought_resub_count = 0
+        logging.info("[INTL] reconnect complete — drought anchors reset")
 
     async def subscribe(self) -> None:
         if self.dry_run:
             return
-        from ib_insync import Stock
+        # 2026-07-02 fix: MUST come from ib_conn (same library as the live
+        # connection). A leftover ib_insync Stock fed into the ib_async client
+        # serialized garbage into the conId field -> Error 320 "Unable to
+        # parse 'Con Id'" on EVERY subscribe -> permanently deaf tracker ->
+        # kick loop -> the wall of Client NNNN tabs in the Gateway log.
+        from ib_conn import Stock
         for sym, exch, role in UNIVERSE:
             contract = Stock(sym, exch, "USD")
             try:
@@ -728,6 +805,9 @@ class IntlRegimeTracker:
                 got_any = True
         if got_any:
             self._last_nonnull_tick_ts = time.time()
+            # Real ticks flowing again — the drought (if any) is cured.
+            self._drought_resub_count = 0
+            self._kicks_since_tick = 0
 
     async def _resubscribe_if_drought(self) -> None:
         """Self-heal: if no symbol has produced a non-None tick for more than
@@ -755,12 +835,50 @@ class IntlRegimeTracker:
             return
         self._last_resub_ts = now
 
+        # 2026-07-02: escalation — resubscribe sweeps keep failing AND the
+        # drought is long enough that "quiet tape" is no longer a plausible
+        # explanation: the SOCKET/session is rotten (classic post-Gateway-
+        # restart signature). Force a full disconnect->reconnect->resubscribe
+        # via the manager. Evening fix: threshold raised from 2 sweeps/~150s
+        # to 3 sweeps AND >=KICK_DROUGHT_MIN_SEC (10 min) — the old value
+        # reconnect-looped at premarket hours when 50s tick gaps are normal.
+        drought = now - self._last_nonnull_tick_ts
+        if (self._drought_resub_count >= 3
+                and drought >= KICK_DROUGHT_MIN_SEC
+                and self.conn is not None):
+            if self._kicks_since_tick >= 1:
+                # A prior kick already got a fresh clientId + full resubscribe
+                # against this same Gateway, and STILL no tick arrived — this
+                # isn't a dead socket, it's a server-side hold (competing live
+                # session) that only a Gateway re-login clears. Stop kicking
+                # forever and ask the watchdog for a real cycle.
+                self._kicks_since_tick += 1
+                self.conn.escalate_gateway_cycle(
+                    f"tick drought {drought:.0f}s persists across "
+                    f"{self._kicks_since_tick} kicks — reconnects succeed but "
+                    f"no ticks ever arrive (competing live session on the IB "
+                    f"account?)"
+                )
+            else:
+                self._kicks_since_tick += 1
+                self.conn.kick(
+                    f"tick drought {drought:.0f}s persists after "
+                    f"{self._drought_resub_count} resubscribe sweeps"
+                )
+            return
+
+        self._drought_resub_count += 1
         logging.warning(
             "[INTL] tick drought (%.0fs since last non-None tick) — "
             "cancelling and re-issuing reqMktData for %d symbols",
             now - self._last_nonnull_tick_ts, len(self.tickers),
         )
-        from ib_insync import Stock
+        # 2026-07-02 fix: MUST come from ib_conn (same library as the live
+        # connection). A leftover ib_insync Stock fed into the ib_async client
+        # serialized garbage into the conId field -> Error 320 "Unable to
+        # parse 'Con Id'" on EVERY subscribe -> permanently deaf tracker ->
+        # kick loop -> the wall of Client NNNN tabs in the Gateway log.
+        from ib_conn import Stock
         new_tickers: dict[str, object] = {}
         for sym, exch, role in UNIVERSE:
             old = self.tickers.get(sym)
@@ -804,8 +922,9 @@ class IntlRegimeTracker:
     # ── Main loop ───────────────────────────────────────────────────────────
 
     async def run(self) -> None:
-        await self.connect_ib()
-        await self.subscribe()
+        await self.connect_ib()   # subscribe() now runs via ResilientIB
+        if self.dry_run:
+            await self.subscribe()   # dry-run has no manager; keep old path
 
         # In dry-run, the synthetic walk needs an initial seed:
         if self.dry_run:
@@ -821,9 +940,13 @@ class IntlRegimeTracker:
 
         try:
             while True:
-                # Allow ib_insync's background event loop to process the tick.
+                # Allow the IB library's background event loop to process ticks.
                 if not self.dry_run and self.ib is not None:
                     await asyncio.sleep(0)  # yield to the IB event loop
+                # 2026-07-02: backstop — if the disconnect event was missed,
+                # this notices the dead socket and starts the reconnect loop.
+                if self.conn is not None:
+                    await self.conn.ensure_alive()
                 # Self-heal: re-issue reqMktData if we've been in a tick drought.
                 await self._resubscribe_if_drought()
                 self._pull_prices()
@@ -864,7 +987,18 @@ class IntlRegimeTracker:
                 # than holding a now-stale tradeable regime for 90 more seconds.
                 regime_changed = (regime != self.current_regime)
                 fail_closed    = (regime is IntlRegime.UNKNOWN)
-                escalating     = rank(regime) > rank(self.current_regime)
+                # Only a DANGER-grade escalation bypasses the dwell gate: a hard
+                # trigger (vol spike / synchronized selloff / correlation break)
+                # or a jump into a high-stress rank (USD_STRESS and worse).
+                # 2026-07-07: previously ANY rank increase bypassed dwell, which
+                # let GLOBAL_DECOUPLE (rank 2, not a danger regime) fast-lane in
+                # and then thrash against RISK_ON. Soft mid-rank regimes now
+                # respect the dwell in BOTH directions; genuine kill events still
+                # ratchet in instantly via hard_trigger / STRESS_RANK_FAST.
+                hard_trigger   = bool(evidence.get("hard_trigger"))
+                escalating     = (rank(regime) > rank(self.current_regime)
+                                  and (hard_trigger
+                                       or rank(regime) >= STRESS_RANK_FAST))
                 dwell_ok = (now - self._regime_committed_ts) >= MIN_DWELL_SEC
 
                 # Escalation into a higher-stress regime bypasses the dwell —
