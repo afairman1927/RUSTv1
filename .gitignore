@@ -44,3 +44,23 @@ athena_protocol/brain/backtest_results_debug/
 # Incidental screenshots in repo root
 /Screenshot*.png
 /gateway_login.png
+
+# Local-only credential backups - never commit
+.secrets_archive/
+
+# ---- Editor / dated backups (never commit) --------------------------------
+*.bak_[0-9]*
+*.bak.[0-9]*
+
+# ---- Superseded launchers parked aside during consolidation ---------------
+athena_protocol/RUSTv2/_launchers_archive/
+
+# ---- Daemon stdout/stderr at athena_protocol level ------------------------
+athena_protocol/_*.log
+athena_protocol/_*.err
+athena_protocol/_*.log.prev
+athena_protocol/_*.err.prev
+
+# ---- Scratch / reference material, not source -----------------------------
+athena_protocol/RUSTv2/copyyyyyyyyyy.txt
+*.pdf
