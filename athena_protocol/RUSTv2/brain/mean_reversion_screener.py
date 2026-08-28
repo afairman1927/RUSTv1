@@ -918,7 +918,19 @@ def run_watch(args, ibd: IBData) -> None:
                   f"(tradeable or currently stretched).")
 
         regime = read_regime()
-        quotes = ibd.fetch_quotes(sorted(daily_cache))
+        # -- FIX 2026-07-14: fetch_quotes touches the IB socket; on a mid-window
+        # disconnect (nightly gateway restart, or transient blip) ib_insync
+        # raises. Treat as recoverable -- loop back to ensure_connected on top.
+        try:
+            quotes = ibd.fetch_quotes(sorted(daily_cache))
+        except Exception as e:
+            print(f"[SCREENER] fetch_quotes interrupted ({type(e).__name__}: {e}) -- "
+                  f"reconnect on next tick", file=sys.stderr)
+            try:
+                time.sleep(30)
+            except Exception:
+                pass
+            continue
         pulse_now: List[SymbolStats] = []
         for sym, bars in daily_cache.items():
             q = quotes.get(sym) or {}
@@ -971,7 +983,24 @@ def run_watch(args, ibd: IBData) -> None:
         except Exception as e:
             print(f"[SCREENER] live-pulse write failed: {e}", file=sys.stderr)
 
-        ibd.ib.sleep(max(args.interval, 60))
+        # -- FIX 2026-07-14: IBKR nightly Gateway restart (~23:45-23:50 ET,
+        # ~5 min blackout) drops the socket while we sleep. ib_insync raises
+        # ConnectionError from its internal asyncio.sleep and would kill this
+        # process. Swallow anything that comes out of the sleep -- the next
+        # iteration's ensure_connected() at the top of the while loop will
+        # reconnect and pick right back up. Works for every scheduled restart
+        # (365 nights/year) plus any unscheduled Gateway blip.
+        try:
+            ibd.ib.sleep(max(args.interval, 60))
+        except Exception as e:
+            print(f"[SCREENER] sleep interrupted ({type(e).__name__}: {e}) -- "
+                  f"waiting for reconnect", file=sys.stderr)
+            # Fall back to plain time.sleep so we don't spin. Cap at the
+            # poll interval so we resume promptly once Gateway is back.
+            try:
+                time.sleep(min(max(args.interval, 60), 30))
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------------------
