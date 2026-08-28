@@ -83,3 +83,12 @@ brain/backtest_results/
 # ---- OS cruft -------------------------------------------------------------
 Thumbs.db
 .DS_Store
+
+# ---- More runtime state mirrors (regenerated live) ------------------------
+_dynamic_universe.json
+_dynamic_universe.err
+_fill_quality.json
+_fill_quality_trades.json
+_vix_brain.pid
+_vix_regime_forecast.json
+_vix_regime_forecast.err
