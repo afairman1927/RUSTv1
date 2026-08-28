@@ -1,0 +1,633 @@
+<title>S001 — Is the spread-capture gate measurable?</title>
+<style>
+  :root {
+    --ground:      #F7F8F6;
+    --ground-sunk: #EFF1ED;
+    --card:        #FFFFFF;
+    --ink:         #16191C;
+    --ink-soft:    #3A4149;
+    --slate:       #5C6570;
+    --hairline:    #D8DCD6;
+    --accent:      #0F6E6B;
+    --accent-soft: #E2EDEB;
+    --oxide:       #A63A2B;
+    --oxide-soft:  #F5E6E2;
+
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --sans:  "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    --mono:  "Cascadia Mono", Consolas, "SF Mono", ui-monospace, "Liberation Mono", monospace;
+
+    --measure: 68ch;
+    --rail: 5.5rem;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground:      #101315;
+      --ground-sunk: #0B0E10;
+      --card:        #171B1E;
+      --ink:         #E6E9E4;
+      --ink-soft:    #C2C8C4;
+      --slate:       #8A949C;
+      --hairline:    #2A3033;
+      --accent:      #3FA8A2;
+      --accent-soft: #14322F;
+      --oxide:       #D4674F;
+      --oxide-soft:  #33201B;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:      #101315;
+    --ground-sunk: #0B0E10;
+    --card:        #171B1E;
+    --ink:         #E6E9E4;
+    --ink-soft:    #C2C8C4;
+    --slate:       #8A949C;
+    --hairline:    #2A3033;
+    --accent:      #3FA8A2;
+    --accent-soft: #14322F;
+    --oxide:       #D4674F;
+    --oxide-soft:  #33201B;
+  }
+  :root[data-theme="light"] {
+    --ground:      #F7F8F6;
+    --ground-sunk: #EFF1ED;
+    --card:        #FFFFFF;
+    --ink:         #16191C;
+    --ink-soft:    #3A4149;
+    --slate:       #5C6570;
+    --hairline:    #D8DCD6;
+    --accent:      #0F6E6B;
+    --accent-soft: #E2EDEB;
+    --oxide:       #A63A2B;
+    --oxide-soft:  #F5E6E2;
+  }
+
+  body {
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16.5px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .sheet {
+    max-width: calc(var(--measure) + var(--rail) + 4rem);
+    margin: 0 auto;
+    padding: 3.5rem 1.5rem 6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 2.75rem;
+  }
+
+  /* ---- masthead ---- */
+  .mast { display: flex; flex-direction: column; gap: 1rem; }
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--slate);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+  }
+  h1 {
+    font-family: var(--serif);
+    font-size: clamp(1.9rem, 1.3rem + 2.4vw, 2.9rem);
+    line-height: 1.12;
+    font-weight: 600;
+    letter-spacing: -0.012em;
+    text-wrap: balance;
+    margin: 0;
+  }
+  .byline {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--slate);
+    border-top: 1px solid var(--hairline);
+    padding-top: 0.85rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 1.5rem;
+  }
+
+  /* ---- verdict ---- */
+  .verdict {
+    background: var(--card);
+    border: 1px solid var(--hairline);
+    border-left: 3px solid var(--oxide);
+    padding: 1.5rem 1.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+  .verdict-tag {
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--oxide);
+    font-weight: 700;
+  }
+  .verdict p { margin: 0; font-size: 1.06rem; color: var(--ink-soft); max-width: var(--measure); }
+  .verdict strong { color: var(--ink); font-weight: 600; }
+
+  /* ---- figure strip ---- */
+  .figures {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+    gap: 1px;
+    background: var(--hairline);
+    border: 1px solid var(--hairline);
+  }
+  .fig { background: var(--card); padding: 1.05rem 1.15rem; display: flex; flex-direction: column; gap: 0.3rem; }
+  .fig-n {
+    font-family: var(--mono);
+    font-size: 1.72rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    letter-spacing: -0.02em;
+  }
+  .fig-n.zero { color: var(--oxide); }
+  .fig-n.warn { color: var(--accent); }
+  .fig-l {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--slate);
+    line-height: 1.35;
+  }
+
+  /* ---- sections with ruled rail ---- */
+  section { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: 0 1.75rem; }
+  @media (max-width: 720px) {
+    section { grid-template-columns: 1fr; gap: 0.5rem; }
+    .rail { flex-direction: row !important; align-items: baseline; gap: 0.75rem !important; }
+  }
+  .rail {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding-top: 0.35rem;
+    border-right: 1px solid var(--hairline);
+    padding-right: 1rem;
+    text-align: right;
+  }
+  @media (max-width: 720px) { .rail { border-right: none; padding-right: 0; text-align: left; } }
+  .rail-n {
+    font-family: var(--mono);
+    font-size: 1.05rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .rail-l {
+    font-family: var(--mono);
+    font-size: 0.63rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--slate);
+  }
+  .body { min-width: 0; display: flex; flex-direction: column; gap: 1rem; }
+  h2 {
+    font-family: var(--serif);
+    font-size: 1.42rem;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.008em;
+    margin: 0;
+    text-wrap: balance;
+  }
+  h3 {
+    font-family: var(--sans);
+    font-size: 0.82rem;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0.5rem 0 0;
+  }
+  p { margin: 0; max-width: var(--measure); }
+  .body ul { margin: 0; padding-left: 1.15rem; display: flex; flex-direction: column; gap: 0.55rem; max-width: var(--measure); }
+  li::marker { color: var(--slate); }
+  code {
+    font-family: var(--mono);
+    font-size: 0.86em;
+    background: var(--ground-sunk);
+    border: 1px solid var(--hairline);
+    border-radius: 2px;
+    padding: 0.05em 0.32em;
+  }
+
+  /* ---- funnel ---- */
+  .funnel { display: flex; flex-direction: column; gap: 0.55rem; border: 1px solid var(--hairline); background: var(--card); padding: 1.25rem 1.35rem; }
+  .frow { display: grid; grid-template-columns: 12.5rem 1fr auto; align-items: center; gap: 0.9rem; }
+  @media (max-width: 620px) { .frow { grid-template-columns: 1fr auto; } .frow .bartrack { grid-column: 1 / -1; } }
+  .flabel { font-family: var(--mono); font-size: 0.72rem; color: var(--slate); text-transform: uppercase; letter-spacing: 0.06em; }
+  .bartrack { background: var(--ground-sunk); height: 1.35rem; position: relative; border: 1px solid var(--hairline); }
+  .bar { height: 100%; background: var(--accent); }
+  .bar.dead { background: var(--oxide); }
+  .bar.none { background: repeating-linear-gradient(135deg, var(--oxide-soft), var(--oxide-soft) 4px, transparent 4px, transparent 8px); border-right: 2px solid var(--oxide); }
+  .fval { font-family: var(--mono); font-size: 0.86rem; font-variant-numeric: tabular-nums; font-weight: 700; min-width: 3.5rem; text-align: right; }
+  .fval.zero { color: var(--oxide); }
+
+  /* ---- tables ---- */
+  .scroll { overflow-x: auto; border: 1px solid var(--hairline); background: var(--card); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.83rem; }
+  caption {
+    caption-side: top;
+    text-align: left;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--slate);
+    padding: 0.75rem 0.9rem 0.5rem;
+  }
+  th, td { padding: 0.42rem 0.9rem; text-align: left; border-bottom: 1px solid var(--hairline); white-space: nowrap; }
+  th {
+    font-family: var(--mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--slate);
+    font-weight: 600;
+    background: var(--ground-sunk);
+    position: sticky;
+    top: 0;
+  }
+  td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  tbody tr:last-child td { border-bottom: none; }
+  tr.rth td { background: var(--accent-soft); }
+  tr.rth td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  .hit { color: var(--oxide); font-weight: 700; }
+  .pill {
+    font-family: var(--mono);
+    font-size: 0.63rem;
+    letter-spacing: 0.06em;
+    padding: 0.1rem 0.42rem;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+  }
+  .pill.open { color: var(--accent); }
+  .pill.shut { color: var(--slate); }
+
+  /* ---- pull quote / callout ---- */
+  .callout {
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 1rem 1.25rem;
+    font-family: var(--serif);
+    font-size: 1.06rem;
+    line-height: 1.5;
+    max-width: var(--measure);
+  }
+  .callout.danger { border-left-color: var(--oxide); background: var(--oxide-soft); }
+
+  .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1px; background: var(--hairline); border: 1px solid var(--hairline); }
+  .split > div { background: var(--card); padding: 1.1rem 1.2rem; display: flex; flex-direction: column; gap: 0.6rem; }
+
+  pre {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    background: var(--ground-sunk);
+    border: 1px solid var(--hairline);
+    padding: 0.85rem 1rem;
+    overflow-x: auto;
+    margin: 0;
+  }
+  .foot {
+    border-top: 1px solid var(--hairline);
+    padding-top: 1.25rem;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--slate);
+    line-height: 1.75;
+  }
+  a { color: var(--accent); }
+  a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+
+<div class="sheet">
+
+  <header class="mast">
+    <div class="eyebrow">
+      <span>Athena Research Protocol</span><span>Study S001</span><span>Exploratory audit</span>
+    </div>
+    <h1>Is the spread-capture gate measurable?</h1>
+    <div class="byline">
+      <span>2026-08-07</span>
+      <span>Corpus 2026-07-17 → 2026-08-07</span>
+      <span>162 records · 18 snapshots</span>
+      <span>Read-only · no live state modified</span>
+    </div>
+  </header>
+
+  <div class="verdict">
+    <div class="verdict-tag">Verdict — Not measurable</div>
+    <p>After 22 days of shadow journalling, the metric the book's entire go/no-go decision
+    rests on — <code>fill_vs_spread</code> — has been recorded <strong>zero times</strong>, and
+    cannot be produced by the current pipeline at all. Of the 144 candidates on record,
+    <strong>none is admissible</strong>: 46.5% were captured with the options market closed,
+    and 100% predate the gate stack now in force.</p>
+    <p><strong>This is a finding about the apparatus, not about the edge.</strong> Nothing here
+    says fills do or do not land on our side of the book. That question is exactly as open as
+    it was on 2026-07-16.</p>
+  </div>
+
+  <div class="figures">
+    <div class="fig"><span class="fig-n zero">0</span><span class="fig-l">Gate-metric<br>observations</span></div>
+    <div class="fig"><span class="fig-n zero">0</span><span class="fig-l">Admissible<br>candidates</span></div>
+    <div class="fig"><span class="fig-n">33<span style="font-size:0.6em">%</span></span><span class="fig-l">Scans during<br>market hours</span></div>
+    <div class="fig"><span class="fig-n warn">21.7×</span><span class="fig-l">Cadence<br>shortfall</span></div>
+    <div class="fig"><span class="fig-n">22</span><span class="fig-l">Days<br>journalled</span></div>
+  </div>
+
+  <section>
+    <div class="rail"><span class="rail-n">1</span><span class="rail-l">Question</span></div>
+    <div class="body">
+      <h2>The question and the rule it was tested against</h2>
+      <p>The operator's book-priority doctrine makes spread-capture the first-priority book,
+      conditional on one thing: fills must land on our side of the book. Until the shadow
+      journal shows that happening in real quotes, the book stays journal-only — <em>otherwise,
+      nevermind.</em></p>
+      <div class="callout">The book advances past journal-only <strong>only if ≥ 30 independent
+      paired fill observations</strong>, captured during regular hours under the post-2026-08-03
+      gate stack, show a <strong>median round-trip capture ≥ 0.25 of the quoted spread</strong>,
+      net of fees.</div>
+      <p>That rule was fixed in the pre-registration before any fill data existed. This report
+      audits whether the apparatus can supply it.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">2</span><span class="rail-l">Population</span></div>
+    <div class="body">
+      <h2>No external evidence reaches this book</h2>
+      <p>The AI-Pathways result — mean reversion is the only family with positive average
+      out-of-sample Sharpe, 304 of 478 survivors — is real and well-founded. It cannot speak to
+      this question, for two independent reasons.</p>
+      <div class="split">
+        <div>
+          <h3>Instrument availability</h3>
+          <p>The 478 figure is the 524 six-filter survivors <strong>restricted to assets with
+          more than 10 years of history</strong>. The source names XLC, launched mid-2018, as an
+          asset the filter removes. Newer instruments — and the more recent options liquidity on
+          the leveraged-ETF complex — are outside that population by construction.</p>
+        </div>
+        <div>
+          <h3>Mechanism</h3>
+          <p>It validated <strong>directional, daily-bar</strong> strategies. Spread capture is an
+          <strong>execution</strong> edge: it profits from the quoted spread, not from direction.
+          Nothing in a daily-bar directional result speaks to whether a resting limit gets filled
+          at the bid.</p>
+        </div>
+      </div>
+      <p>Mean reversion being the winning family is well-supported, and the module is right that
+      capture must ride on top of a validated directional edge. The point here is narrower:
+      that validation licenses the directional layer, for instruments in its universe, and this
+      book sits outside it on both counts. <strong>There is no external prior to lean on. Local
+      measurement is the only evidence available</strong> — which is precisely why the instrument
+      matters so much.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">3</span><span class="rail-l">Qualify</span></div>
+    <div class="body">
+      <h2>The admissible corpus is empty</h2>
+      <p>Three admissibility criteria were fixed before any result was examined: quotes must come
+      from regular trading hours, candidates must carry the fields stamped by the gates now in
+      force, and a fill observation requires the metric to be present.</p>
+      <div class="funnel">
+        <div class="frow">
+          <span class="flabel">Journal records</span>
+          <span class="bartrack"><span class="bar" style="width:100%"></span></span>
+          <span class="fval">162</span>
+        </div>
+        <div class="frow">
+          <span class="flabel">Candidates</span>
+          <span class="bartrack"><span class="bar" style="width:88.9%"></span></span>
+          <span class="fval">144</span>
+        </div>
+        <div class="frow">
+          <span class="flabel">…captured in RTH</span>
+          <span class="bartrack"><span class="bar dead" style="width:47.5%"></span></span>
+          <span class="fval">77</span>
+        </div>
+        <div class="frow">
+          <span class="flabel">…under current gates</span>
+          <span class="bartrack"><span class="bar none" style="width:100%"></span></span>
+          <span class="fval zero">0</span>
+        </div>
+        <div class="frow">
+          <span class="flabel">…with the gate metric</span>
+          <span class="bartrack"><span class="bar none" style="width:100%"></span></span>
+          <span class="fval zero">0</span>
+        </div>
+      </div>
+      <p>Every candidate on record fails at least one criterion, and all of them fail the last two.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">4</span><span class="rail-l">Finding</span></div>
+    <div class="body">
+      <h2>The gate metric has never been recorded — not once</h2>
+      <p><code>fill_vs_spread</code> is computed in exactly one place, <code>fill_metrics()</code>,
+      which is reachable from exactly one caller, <code>build_fill_line()</code>, which is
+      reachable from exactly one entry point: the <strong>manual</strong> <code>--log-fill</code>
+      command-line flag.</p>
+      <div class="callout danger">The scheduled chain feed writes <code>scan</code> and
+      <code>candidate</code> lines. It has <strong>no code path that can emit a fill line.</strong>
+      The book has been journalling faithfully for three weeks, and the journal is structurally
+      incapable of producing the one number the decision depends on.</div>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">5</span><span class="rail-l">Finding</span></div>
+    <div class="body">
+      <h2>Two-thirds of the corpus was captured with the market closed</h2>
+      <p>The scheduled task is registered for 09:45 / 12:45 / 15:45 ET on weekdays. Only 5 of 18
+      scans land anywhere near that window. The rest fire between 20:03 and 07:36 ET — plus one
+      on a Saturday and one on a Sunday.</p>
+      <p>This matters twice. Quotes captured outside regular hours are stale or artificially wide,
+      so the rolling spread baselines that gate 3 compares against are being built from
+      untradeable quotes — the gate is calibrated on a fiction. And:</p>
+      <div class="callout danger"><strong>67 of the 144 candidates (46.5%)</strong> come from a
+      single scan at <strong>00:45 ET</strong> on 2026-07-30 — the options market was closed.
+      Those candidates could not have been traded at those prices by anyone.</div>
+      <div class="scroll">
+        <table>
+          <caption>All 18 scans · ET conversion · shaded rows fall inside 09:30–16:00 ET</caption>
+          <thead>
+            <tr>
+              <th>Timestamp (ET)</th><th>Day</th><th>Session</th>
+              <th class="num">Candidates</th><th class="num">VIX</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>2026-07-17 03:19</td><td>Fri</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">17.97</td></tr>
+            <tr><td>2026-07-22 07:36</td><td>Wed</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">17.42</td></tr>
+            <tr class="rth"><td>2026-07-22 11:07</td><td>Wed</td><td><span class="pill open">open</span></td><td class="num">0</td><td class="num">16.94</td></tr>
+            <tr><td>2026-07-25 06:43</td><td>Sat</td><td><span class="pill shut">weekend</span></td><td class="num">0</td><td class="num">18.58</td></tr>
+            <tr><td>2026-07-30 00:42</td><td>Thu</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">20.66</td></tr>
+            <tr><td>2026-07-30 00:45</td><td>Thu</td><td><span class="pill shut">closed</span></td><td class="num hit">67</td><td class="num">19.86</td></tr>
+            <tr><td>2026-07-30 20:03</td><td>Thu</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">17.09</td></tr>
+            <tr class="rth"><td>2026-07-31 09:53</td><td>Fri</td><td><span class="pill open">open</span></td><td class="num hit">77</td><td class="num">17.75</td></tr>
+            <tr class="rth"><td>2026-07-31 12:53</td><td>Fri</td><td><span class="pill open">open</span></td><td class="num">0</td><td class="num">16.83</td></tr>
+            <tr><td>2026-08-02 12:53</td><td>Sun</td><td><span class="pill shut">weekend</span></td><td class="num">0</td><td class="num">15.99</td></tr>
+            <tr class="rth"><td>2026-08-03 09:55</td><td>Mon</td><td><span class="pill open">open</span></td><td class="num">0</td><td class="num">16.18</td></tr>
+            <tr><td>2026-08-04 02:11</td><td>Tue</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">15.86</td></tr>
+            <tr><td>2026-08-04 22:13</td><td>Tue</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">16.50</td></tr>
+            <tr><td>2026-08-05 00:11</td><td>Wed</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">16.50</td></tr>
+            <tr class="rth"><td>2026-08-05 09:53</td><td>Wed</td><td><span class="pill open">open</span></td><td class="num">0</td><td class="num">15.94</td></tr>
+            <tr><td>2026-08-06 06:11</td><td>Thu</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">15.15</td></tr>
+            <tr><td>2026-08-06 22:09</td><td>Thu</td><td><span class="pill shut">closed</span></td><td class="num">0</td><td class="num">15.15</td></tr>
+            <tr class="rth"><td>2026-08-07 09:53</td><td>Fri</td><td><span class="pill open">open</span></td><td class="num">0</td><td class="num">14.90</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">6</span><span class="rail-l">Finding</span></div>
+    <div class="body">
+      <h2>Every candidate predates the gate stack now in force</h2>
+      <p>The mean-reversion base-signal gate requires the underlying to be stretched before any
+      contract can qualify, and tags each candidate with its z-score source. It was added on
+      2026-08-03. All 144 candidates are dated 07-30 and 07-31, and <strong>none carries the
+      field</strong>.</p>
+      <p>They are not weak evidence about the current book. They are evidence about a different
+      one. Since the correction, across <strong>8 scans and 5 sessions</strong> as VIX drifted
+      16.18 → 14.90, the book has found <strong>nothing</strong> — so the corrected configuration
+      has never once produced a candidate, and there is no evidence about it in either direction.</p>
+      <p>A contributing mechanism: <code>iv_rank</code> is <code>null</code> in every record. That
+      arm of the volatility gate needs 10 observations per underlying to arm and has not reached
+      it, so only the VIX-percentile arm has ever fired — and it fires only in elevated vol. The
+      book is running on one of its two intended triggers.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">7</span><span class="rail-l">Power</span></div>
+    <div class="body">
+      <h2>What it would take to reach the pre-registered sample</h2>
+      <p>Two independent shortfalls, and both must be closed. Whether a limit resting at the bid
+      would have filled within a 30-minute horizon cannot be determined from snapshots taken hours
+      apart; resolving it needs quotes at 15-minute spacing or better.</p>
+      <div class="scroll">
+        <table>
+          <caption>Cadence — observations per trading day inside market hours</caption>
+          <thead><tr><th>Measure</th><th class="num">Value</th></tr></thead>
+          <tbody>
+            <tr><td>Observed, per RTH day</td><td class="num">1.2</td></tr>
+            <tr><td>Required (≤15-minute spacing)</td><td class="num">26</td></tr>
+            <tr><td><strong>Shortfall</strong></td><td class="num hit">21.7×</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="scroll">
+        <table>
+          <caption>Time to 30 independent observations — assuming the cadence gap is closed and the pre-correction candidate rate returns</caption>
+          <thead><tr><th>Independence assumption</th><th class="num">Trading days</th><th>Elapsed</th></tr></thead>
+          <tbody>
+            <tr><td>Session-level (conservative)</td><td class="num">~240</td><td>~11–12 months</td></tr>
+            <tr><td>Snapshot-level (optimistic)</td><td class="num">~56</td><td>~2.5–3 months</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Both figures are generous: they assume elevated-vol days recur at the observed 12.5% rate,
+      and they credit the more permissive superseded gate stack. Under the current stack, with an
+      observed yield of zero, <strong>no completion date can be estimated at all.</strong></p>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">8</span><span class="rail-l">Threats</span></div>
+    <div class="body">
+      <h2>Where this report could be wrong</h2>
+      <div class="split">
+        <div>
+          <h3>In its own favour</h3>
+          <ul>
+            <li>Off-hours snapshots are ruled inadmissible on timestamp, not on quote inspection.
+            Some may have carried genuinely live quotes; the conservative choice inflates the
+            exclusion count.</li>
+            <li>The 21.7× figure follows from a 30-minute adjudication horizon, which is a
+            judgement, not a measurement.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Against itself</h3>
+          <ul>
+            <li>Quote-based fill adjudication is an <em>inference</em>, never an observation. Queue
+            position is not in the data, so even a perfect version of this experiment yields an
+            <strong>upper bound</strong> on fill probability. The real book will do worse.</li>
+            <li>The 12.5% candidate-day rate rests on 2 events — far too small a base. Both
+            duration estimates are order-of-magnitude only.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">9</span><span class="rail-l">Consequence</span></div>
+    <div class="body">
+      <h2>What changes, and what is owed</h2>
+      <ul>
+        <li><strong>The book stays journal-only</strong> — unchanged, but now for a documented reason.</li>
+        <li><strong>A decision is owed, and it is the operator's.</strong> Build the instrument
+        specified above, or invoke "nevermind" and close the book. Three weeks of journalling
+        produced zero decision-relevant data, so the question is whether an estimated 3–12 months
+        of instrumented collection is worth it — against spending that effort on the naked-signal
+        VIX-MR study, which is unblocked today.</li>
+        <li><strong>The spread baselines are suspect</strong> and should be rebuilt from
+        regular-hours data before the spread-width gate is relied on.</li>
+        <li><strong>The feed's scheduling is broken</strong> — 13 of 18 runs fired outside their
+        registered window. Worth diagnosing regardless, since any future instrument inherits it.</li>
+        <li><strong>The "nevermind" condition has not been triggered.</strong> It was never
+        reached. Invoking it now would retire the book on an absence of measurement rather than on
+        a measurement.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <div class="rail"><span class="rail-n">10</span><span class="rail-l">Reproduce</span></div>
+    <div class="body">
+      <h2>Reproduction</h2>
+<pre>python research/studies/S001-spread-capture-gate/analyze.py --self-test
+python research/studies/S001-spread-capture-gate/analyze.py</pre>
+      <p>Deterministic — no sampling, no seed. Re-running reproduces every figure above. The
+      analysis is read-only: it never writes outside its own study directory, never touches the
+      journal or baselines, and contains no order logic.</p>
+      <div class="scroll">
+        <table>
+          <caption>Inputs pinned by SHA-256 — if a hash differs, this report no longer describes the code on disk</caption>
+          <thead><tr><th>Input</th><th class="num">Bytes</th><th>SHA-256</th></tr></thead>
+          <tbody>
+            <tr><td>spread_capture_journal.jsonl</td><td class="num">85,795</td><td><code>f12be86895088065…</code></td></tr>
+            <tr><td>spread_capture_baseline.json</td><td class="num">26,515</td><td><code>912e72650bc5df5d…</code></td></tr>
+            <tr><td>brain/spread_capture_book.py</td><td class="num">39,955</td><td><code>3a8f104f8fd6dfbc…</code></td></tr>
+            <tr><td>S001/analyze.py</td><td class="num">16,444</td><td><code>fb03c7ae2739ca86…</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <div class="foot">
+    Study S001 · conducted under research/PROTOCOL.md · registered in research/REGISTRY.md<br>
+    Part A (this audit) is exploratory and retrospective. Part B, the confirmatory
+    fill-measurement experiment, is pre-registered and has not been run — because §7 shows it
+    cannot yet be.
+  </div>
+
+</div>

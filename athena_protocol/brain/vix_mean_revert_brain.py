@@ -320,6 +320,7 @@ class HypotheticalPosition:
     exit_premium:    float = 0.0  # What we sold for (bid when we close)
     inside_box_ticks: int = 0    # consecutive ticks spent inside the exit zone
     peak_pnl_vix:    float = 0.0 # highest direction P&L seen while in the trade
+    entry_regime:    str = "UNKNOWN"  # intl regime in force when the trade opened
 
 
 class VixMeanRevertBrain:
@@ -375,8 +376,20 @@ class VixMeanRevertBrain:
 
     async def resolve_front_vx(self) -> Optional[Future]:
         """Identify and qualify the front-month (nearest-expiry) VX future.
-        Returns None if unavailable - strategy will fall back to spot VIX for pricing."""
-        template = Future(symbol="VX", exchange="CFE")
+        Returns None if unavailable - strategy will fall back to spot VIX for pricing.
+
+        Note on Error 200 ("No security definition"): a bare
+        Future(symbol="VX", exchange="CFE") template is ambiguous — IB needs the
+        currency and trading class to resolve the CFE VX contract, and the
+        contract handed to reqMktData must be FULLY QUALIFIED (carry a conId).
+        Subscribing to an unqualified contract is what produced the reqId-keyed
+        Error 200 and the +0.00 flat contango (vx_front silently mirrored spot).
+        """
+        # currency + tradingClass disambiguate the CFE VX future; includeExpired
+        # False so we only get live months back from reqContractDetails.
+        template = Future(symbol="VX", exchange="CFE",
+                          currency="USD", tradingClass="VX",
+                          includeExpired=False)
         try:
             details = await self.ib.reqContractDetailsAsync(template)
         except Exception as e:
@@ -394,10 +407,20 @@ class VixMeanRevertBrain:
             print("[BRAIN] All VX futures expired - will use spot VIX as fallback for strike pricing")
             return None
         front = live[0]
-        await self.ib.qualifyContractsAsync(front)
+        # reqContractDetails already returns fully-specified contracts (with
+        # conId), but qualify again defensively. If it still lacks a conId, do
+        # NOT subscribe — that is exactly what triggers Error 200 on reqMktData.
+        try:
+            await self.ib.qualifyContractsAsync(front)
+        except Exception as e:
+            print(f"[BRAIN] VX front qualify failed ({e}) - falling back to spot VIX")
+            return None
+        if not getattr(front, "conId", 0):
+            print("[BRAIN] VX front contract did not qualify (no conId) - falling back to spot VIX")
+            return None
         print(
             f"[BRAIN] Front-month VX: {front.localSymbol} "
-            f"expires {front.lastTradeDateOrContractMonth}"
+            f"(conId={front.conId}) expires {front.lastTradeDateOrContractMonth}"
         )
         return front
 
@@ -833,6 +856,7 @@ class VixMeanRevertBrain:
             "pnl_vix": pnl_vix,                    # Direction P&L for reference
             "held_min": held_min, "reason": reason,
             "entry_reason": pos.reason,            # original entry trigger
+            "entry_regime": getattr(pos, "entry_regime", "UNKNOWN"),  # intl regime at entry
         }
         self.completed_hypo.append(trade_record)
         self._log_trade_to_json(trade_record)
@@ -917,6 +941,7 @@ class VixMeanRevertBrain:
             entry_zscore=self.snap.vix_zscore,
             reason=reason,
             entry_premium=entry_cost,   # what we'd actually pay (ask price)
+            entry_regime=self.intl_regime.value,  # live intl regime at entry
         )
         self.hypo_positions.append(pos)
         self.last_signal_time = time.time()
@@ -1268,36 +1293,4 @@ def _wait_for_market():
         now_et = datetime.now(ET)
         today  = now_et.date()
         is_weekend = today.weekday() >= 5          # Sat=5, Sun=6
-        is_holiday = today in _US_MARKET_HOLIDAYS
-
-        if not is_weekend and not is_holiday:
-            return  # normal trading day — proceed
-
-        reason = "weekend" if is_weekend else "market holiday"
-        nxt    = _next_trading_day(today)
-        wake   = datetime(nxt.year, nxt.month, nxt.day, 4, 0, 0, tzinfo=ET)
-        secs   = (wake - now_et).total_seconds()
-
-        print(f"\n[CALENDAR] Today ({today}) is a {reason}. Markets closed.")
-        print(f"[CALENDAR] Sleeping until {wake.strftime('%Y-%m-%d %H:%M ET')} "
-              f"({secs/3600:.1f}h)  —  Ctrl+C to abort.\n")
-
-        # Sleep in 60-minute chunks, printing a heartbeat so the window stays alive
-        while secs > 0:
-            chunk = min(3600, secs)
-            time.sleep(chunk)
-            secs -= chunk
-            now_et = datetime.now(ET)
-            if secs > 0:
-                print(f"[CALENDAR] Still sleeping … {secs/3600:.1f}h remaining "
-                      f"(next check at {now_et.strftime('%H:%M ET')})")
-        # Loop back and re-check (handles multi-day holiday runs cleanly)
-
-
-if __name__ == "__main__":
-    _wait_for_market()
-    brain = VixMeanRevertBrain()
-    try:
-        _loop.run_until_complete(brain.run())
-    except KeyboardInterrupt:
-        print("\n[BRAIN] Stopped by user.")
+ 

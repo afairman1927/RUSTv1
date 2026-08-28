@@ -1,0 +1,105 @@
+{
+  "study": "S001-spread-capture-gate",
+  "repo_root": "C:\\Users\\afair\\THE PUB\\RUSTv1\\athena_protocol\\RUSTv2",
+  "generated_utc": "2026-08-08T02:30:56+00:00",
+  "inputs": [
+    {
+      "path": "spread_capture_journal.jsonl",
+      "bytes": 85795,
+      "sha256": "f12be86895088065a3cd1ef9243e8e96256d8b6498eec74d29c26c726e2ee113"
+    },
+    {
+      "path": "spread_capture_baseline.json",
+      "bytes": 26515,
+      "sha256": "912e72650bc5df5d2168d3c985d93ff41fbef978e8143e923bc65cda93e1aa53"
+    },
+    {
+      "path": "brain/spread_capture_book.py",
+      "bytes": 39955,
+      "sha256": "3a8f104f8fd6dfbc32a93f09e09e254b372dc40e735320c6fd67129294f02b31"
+    },
+    {
+      "path": "research/studies/S001-spread-capture-gate/analyze.py",
+      "bytes": 16444,
+      "sha256": "fb03c7ae2739ca86e79b5273bd0603cf7c1cb406cab513fafa7898591bf23b35"
+    }
+  ],
+  "snapshot_dir": {
+    "path": "_spread_capture_snapshots",
+    "file_count": 18,
+    "files": [
+      {
+        "name": "20260717_0719.json",
+        "sha256": "cbf4a73867da9185f2c3cde6860d588534a9af06c7fab7b7cec594bcc3777a79"
+      },
+      {
+        "name": "20260722_1136.json",
+        "sha256": "ce356f53986c3f889e6ecd2cc4b4093d6515e7027eba8bc5fd4600c47865663b"
+      },
+      {
+        "name": "20260722_1507.json",
+        "sha256": "0a8049a85660d20f38c570d3165b1cd581f52b090a97464b6d6f345a2d1977f3"
+      },
+      {
+        "name": "20260725_1043.json",
+        "sha256": "d2850d9a28f68020ea3d0ca95aaf9ab28edec2a28df938ba1ffb421cd3e2ef49"
+      },
+      {
+        "name": "20260730_0442.json",
+        "sha256": "f6339959631abb3d488e24c00055c39e49d6101e9c6044766f29f4067692e710"
+      },
+      {
+        "name": "20260730_0445.json",
+        "sha256": "93c49664b721db820fd5889463dbb7a1c33f1c7e9f4b7b80982cc88e157a241d"
+      },
+      {
+        "name": "20260731_0003.json",
+        "sha256": "d5235e9207b6a4e7ca28c4ab437ffdd5fd07c1f55f68c41d7d122442ee099a7d"
+      },
+      {
+        "name": "20260731_1353.json",
+        "sha256": "1dc3214218bd8a7f566fea93e0d458ac9bd333273ddfa3726292654bc1b054fe"
+      },
+      {
+        "name": "20260731_1653.json",
+        "sha256": "f08605bfc3ed3fee4c8584a88f3e7d0b46aa6af3c5509d2dd9209d219dd34028"
+      },
+      {
+        "name": "20260802_1653.json",
+        "sha256": "5dd1b4352e447bcad7cb72e71ef8c07727a502706f7a8fa4b90c7301ffbc9087"
+      },
+      {
+        "name": "20260803_1355.json",
+        "sha256": "0fd00cb69eb0b757b810ed2b0e4b259004874c2e16e55ab3ca9438586d0f38b2"
+      },
+      {
+        "name": "20260804_0611.json",
+        "sha256": "307075b8e8f341d0d3b7389ad3d62963c0d0bc0419e7774358a356f47bd06f1f"
+      },
+      {
+        "name": "20260805_0213.json",
+        "sha256": "bc52454ec3f1c4d12a623d56564ea40ededa939078a380d52e031774d39830b5"
+      },
+      {
+        "name": "20260805_0411.json",
+        "sha256": "3df9766fc1433ede01ddb60d018c67fd816409dc4687d91856f2c0ab7c0bd1c8"
+      },
+      {
+        "name": "20260805_1353.json",
+        "sha256": "ee6f7c41916cfd867f1ef18429fb70c1b713c461597aea55a769e2c77cc10e65"
+      },
+      {
+        "name": "20260806_1011.json",
+        "sha256": "80d4e63a86f283e4fbc86caa60ead9bf8c3489d87c3289228288f962eebafdc7"
+      },
+      {
+        "name": "20260807_0209.json",
+        "sha256": "95ab530e2e3c6c9940b92e4d3d92d20d056c8de979e40d558c32cac22e965dc0"
+      },
+      {
+        "name": "20260807_1353.json",
+        "sha256": "688847ce7906d6d364e3fb6b9d70d245123b7ab14e22e89d6e8486153789e025"
+      }
+    ]
+  }
+}

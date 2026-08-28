@@ -1,0 +1,49 @@
+{
+  "study": "S002",
+  "generated_utc": "2026-08-13T12:51:29.148058+00:00",
+  "inputs": [
+    {
+      "path": "/sessions/amazing-admiring-cray/mnt/RUSTv2/_dynamic_universe.err",
+      "present": true,
+      "bytes": 2518,
+      "sha256": "c4e200a160cd877a0c6e4deb83108a5f71a820934c430fcc496c6ca5699ef98e",
+      "rows": 21,
+      "date_range": [
+        "2026-07-10",
+        "2026-08-12"
+      ],
+      "mtime_utc": "2026-08-12T20:30:12.411999+00:00"
+    },
+    {
+      "path": "/sessions/amazing-admiring-cray/mnt/RUSTv2/_dynamic_universe.json",
+      "present": true,
+      "bytes": 2350,
+      "sha256": "0aeed79fee55ee8ea27eb3635976c7033d729df63ebfe3d7e1d926bba1caed1b",
+      "rows": 1,
+      "date_range": null,
+      "mtime_utc": "2026-08-04T20:30:12.227949+00:00"
+    },
+    {
+      "path": "/sessions/amazing-admiring-cray/mnt/RUSTv2/_antigravity_state.json",
+      "present": true,
+      "bytes": 2524,
+      "sha256": "5996f6b368a707350d559103f5e0d863cddb056ee5f519871e82fa02c30525b3",
+      "rows": 1,
+      "date_range": null,
+      "mtime_utc": "2026-08-13T12:51:27.942392+00:00"
+    },
+    {
+      "path": "/sessions/amazing-admiring-cray/mnt/RUSTv2/universe_selection.jsonl",
+      "present": true,
+      "bytes": 108687,
+      "sha256": "d0ba1f20310ad0ca8b3efb0d23b6d4911ae244e9e73a526169bc4f7561040b22",
+      "rows": 80,
+      "date_range": null,
+      "mtime_utc": "2026-08-07T05:20:49.428125+00:00"
+    }
+  ],
+  "code": {
+    "path": "/sessions/amazing-admiring-cray/mnt/RUSTv2/research/studies/S002-sector-universe-gates/analyze.py",
+    "sha256": "b279f2b571f4dd2ff075174aaf868da00e97959fd29c9656c0bbc4614947e80b"
+  }
+}

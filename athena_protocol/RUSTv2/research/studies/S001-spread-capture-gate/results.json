@@ -1,0 +1,211 @@
+{
+  "study": "S001-spread-capture-gate",
+  "generated_utc": "2026-08-08T02:30:56+00:00",
+  "unparseable_journal_lines": 0,
+  "finding_1_gate_metric": {
+    "journal_records": 162,
+    "fill_kind_lines": 0,
+    "records_with_fill_vs_spread": 0,
+    "gate_metric_observations": 0,
+    "gate_measurable": false
+  },
+  "finding_2_session_validity": {
+    "scans": 18,
+    "scans_rth": 6,
+    "scans_off_hours": 10,
+    "scans_weekend": 2,
+    "pct_rth": 33.3,
+    "candidates_total": 144,
+    "candidates_from_rth_scans": 77,
+    "candidates_from_closed_market": 67,
+    "pct_candidates_closed_market": 46.5,
+    "table": [
+      {
+        "ts_utc": "2026-07-17T07:19",
+        "et": "2026-07-17 03:19",
+        "weekday": "Fri",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 17.97
+      },
+      {
+        "ts_utc": "2026-07-22T11:36",
+        "et": "2026-07-22 07:36",
+        "weekday": "Wed",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 17.42
+      },
+      {
+        "ts_utc": "2026-07-22T15:07",
+        "et": "2026-07-22 11:07",
+        "weekday": "Wed",
+        "session": "RTH",
+        "tradeable": true,
+        "candidates": 0,
+        "vix": 16.94
+      },
+      {
+        "ts_utc": "2026-07-25T10:43",
+        "et": "2026-07-25 06:43",
+        "weekday": "Sat",
+        "session": "WEEKEND",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 18.58
+      },
+      {
+        "ts_utc": "2026-07-30T04:42",
+        "et": "2026-07-30 00:42",
+        "weekday": "Thu",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 20.66
+      },
+      {
+        "ts_utc": "2026-07-30T04:45",
+        "et": "2026-07-30 00:45",
+        "weekday": "Thu",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 67,
+        "vix": 19.86
+      },
+      {
+        "ts_utc": "2026-07-31T00:03",
+        "et": "2026-07-30 20:03",
+        "weekday": "Thu",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 17.09
+      },
+      {
+        "ts_utc": "2026-07-31T13:53",
+        "et": "2026-07-31 09:53",
+        "weekday": "Fri",
+        "session": "RTH",
+        "tradeable": true,
+        "candidates": 77,
+        "vix": 17.75
+      },
+      {
+        "ts_utc": "2026-07-31T16:53",
+        "et": "2026-07-31 12:53",
+        "weekday": "Fri",
+        "session": "RTH",
+        "tradeable": true,
+        "candidates": 0,
+        "vix": 16.83
+      },
+      {
+        "ts_utc": "2026-08-02T16:53",
+        "et": "2026-08-02 12:53",
+        "weekday": "Sun",
+        "session": "WEEKEND",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 15.99
+      },
+      {
+        "ts_utc": "2026-08-03T13:55",
+        "et": "2026-08-03 09:55",
+        "weekday": "Mon",
+        "session": "RTH",
+        "tradeable": true,
+        "candidates": 0,
+        "vix": 16.18
+      },
+      {
+        "ts_utc": "2026-08-04T06:11",
+        "et": "2026-08-04 02:11",
+        "weekday": "Tue",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 15.86
+      },
+      {
+        "ts_utc": "2026-08-05T02:13",
+        "et": "2026-08-04 22:13",
+        "weekday": "Tue",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 16.5
+      },
+      {
+        "ts_utc": "2026-08-05T04:11",
+        "et": "2026-08-05 00:11",
+        "weekday": "Wed",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 16.5
+      },
+      {
+        "ts_utc": "2026-08-05T13:53",
+        "et": "2026-08-05 09:53",
+        "weekday": "Wed",
+        "session": "RTH",
+        "tradeable": true,
+        "candidates": 0,
+        "vix": 15.94
+      },
+      {
+        "ts_utc": "2026-08-06T10:11",
+        "et": "2026-08-06 06:11",
+        "weekday": "Thu",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 15.15
+      },
+      {
+        "ts_utc": "2026-08-07T02:09",
+        "et": "2026-08-06 22:09",
+        "weekday": "Thu",
+        "session": "OFF_HOURS",
+        "tradeable": false,
+        "candidates": 0,
+        "vix": 15.15
+      },
+      {
+        "ts_utc": "2026-08-07T13:53",
+        "et": "2026-08-07 09:53",
+        "weekday": "Fri",
+        "session": "RTH",
+        "tradeable": true,
+        "candidates": 0,
+        "vix": 14.9
+      }
+    ]
+  },
+  "finding_3_4_gate_stack": {
+    "candidates_total": 144,
+    "candidates_pre_gate_epoch": 144,
+    "candidates_post_gate_epoch": 0,
+    "candidates_carrying_mr_gate_fields": 0,
+    "gate_stack_epoch": "2026-08-03",
+    "scans_since_epoch": 8,
+    "candidates_since_epoch": 0,
+    "admissible_candidates": 0
+  },
+  "instrument_power": {
+    "window_first_day": "2026-07-17",
+    "window_last_day": "2026-08-07",
+    "window_span_days": 22,
+    "distinct_rth_days_sampled": 5,
+    "observed_rth_scans_per_rth_day": 1.2,
+    "required_spacing_minutes": 15.0,
+    "required_obs_per_rth_day": 26,
+    "cadence_shortfall_x": 21.7,
+    "rth_scans_producing_candidates": 1,
+    "rth_scan_candidate_yield": 0.167,
+    "required_paired_fills": 30,
+    "adjudication_horizon_minutes": 30
+  }
+}
