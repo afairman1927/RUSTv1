@@ -16,6 +16,7 @@ Usage:  python brain_dashboard.py
 """
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -44,6 +45,44 @@ BG_GREEN  = "\x1b[42m"
 CLEAR   = "\x1b[2J\x1b[H"
 HIDE_C  = "\x1b[?25l"
 SHOW_C  = "\x1b[?25h"
+
+# --- ANSI-aware sizing helpers ---------------------------------------------
+# Color codes make len(line) lie about how wide a line actually is on screen.
+# These let the fit logic count *visible* width so nothing wraps or overflows.
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
+
+
+def visible_len(s):
+    """Length of a string ignoring ANSI color/escape codes."""
+    return len(_ANSI_RE.sub("", s))
+
+
+def clip_visible(s, width):
+    """Truncate a possibly ANSI-colored string to `width` VISIBLE characters.
+
+    Guarantees the returned line occupies at most `width` columns, so a single
+    logical line never wraps into two terminal rows (which would break the
+    vertical fit math). Color codes are preserved and a RESET is appended.
+    """
+    if width <= 0:
+        return RESET
+    if visible_len(s) <= width:
+        return s
+    out = []
+    count = 0
+    i = 0
+    n = len(s)
+    while i < n and count < width:
+        m = _ANSI_RE.match(s, i)
+        if m:
+            out.append(m.group())
+            i = m.end()
+        else:
+            out.append(s[i])
+            count += 1
+            i += 1
+    out.append(RESET)
+    return "".join(out)
 
 
 def enable_ansi_on_windows():
@@ -437,26 +476,70 @@ def draw_header(state, state_file_age, history_count, term_width):
     return "\n".join(lines)
 
 
+def _mode_badge(mode):
+    """LIVE = real orders routed to sniper (loud). WATCH = would-enter only."""
+    if mode == "LIVE":
+        return BRIGHT_RED + BOLD + "[LIVE]" + RESET
+    return BRIGHT_YELLOW + "[WATCH]" + RESET
+
+
 def draw_positions(state):
-    positions = (state or {}).get("positions", [])
-    if not positions:
-        return [DIM + "  (no open positions)" + RESET]
+    """Three separated books, each tagged LIVE or WATCH:
+       VIX Mean-Reversion  |  Equity Mean-Reversion  |  VIX Trend-Following."""
+    state = state or {}
+    bm = state.get("books_mode", {})
+    default_mode = "LIVE" if state.get("trading_enabled") else "WATCH"
     out = []
-    header = BOLD + "  Side  Strike  Expiry    EntryVIX  EntryZ  HeldMin  PnL_VIX" + RESET
-    out.append(header)
-    out.append(DIM + "  " + "-" * 58 + RESET)
-    for p in positions:
-        pnl = p.get("pnl_vix", 0)
-        pnl_col = BRIGHT_GREEN if pnl > 0 else (BRIGHT_RED if pnl < 0 else "")
-        out.append(
-            f"  {p.get('side','?'):4s}  "
-            f"{p.get('strike',0):6.1f}  "
-            f"{p.get('expiry','-'):8s}  "
-            f"{p.get('entry_vix',0):7.2f}   "
-            f"{p.get('entry_zscore',0):+5.2f}  "
-            f"{p.get('held_min',0):6.1f}  "
-            + pnl_col + f"{pnl:+6.2f}" + RESET
-        )
+
+    # ── VIX Mean-Reversion (the proven book) ──────────────────────────────────
+    vm = state.get("positions", [])
+    out.append(BOLD + CYAN + "  VIX Mean-Reversion  " + RESET + _mode_badge(bm.get("VIX-MR", default_mode)))
+    if not vm:
+        out.append(DIM + "    (no open positions)" + RESET)
+    else:
+        out.append(DIM + "    Side  Strike  Expiry    EntryVIX  EntryZ  HeldMin  PnL_VIX" + RESET)
+        for p in vm:
+            pnl = p.get("pnl_vix", 0)
+            c = BRIGHT_GREEN if pnl > 0 else (BRIGHT_RED if pnl < 0 else "")
+            out.append(
+                f"    {p.get('side','?'):4s}  {p.get('strike',0):6.1f}  {p.get('expiry','-'):8s}  "
+                f"{p.get('entry_vix',0):7.2f}   {p.get('entry_zscore',0):+5.2f}  {p.get('held_min',0):6.1f}  "
+                + c + f"{pnl:+6.2f}" + RESET)
+
+    # ── Equity Mean-Reversion (scanner) ───────────────────────────────────────
+    eq = state.get("equity_positions", [])
+    out.append("")
+    out.append(BOLD + CYAN + "  Equity Mean-Reversion  " + RESET + _mode_badge(bm.get("EQUITY", "WATCH")))
+    if not eq:
+        out.append(DIM + "    (no open positions)" + RESET)
+    else:
+        out.append(DIM + "    Symbol  Qty  Entry   Cur     EntryZ  CurZ    HeldMin  PnL$" + RESET)
+        for p in eq:
+            pnl = p.get("pnl_usd", 0)
+            c = BRIGHT_GREEN if pnl > 0 else (BRIGHT_RED if pnl < 0 else "")
+            cz = p.get("cur_z")
+            czs = f"{cz:+5.2f}" if cz is not None else "  -- "
+            out.append(
+                f"    {p.get('symbol','?'):6s}  {p.get('qty',0):3d}  {p.get('entry_price',0):6.2f}  "
+                f"{p.get('cur_price',0):6.2f}  {p.get('entry_z',0):+5.2f}  {czs}  {p.get('held_min',0):6.1f}  "
+                + c + f"{pnl:+7.2f}" + RESET)
+
+    # ── VIX Trend-Following (scanner) ─────────────────────────────────────────
+    vt = state.get("vix_trend_positions", [])
+    out.append("")
+    out.append(BOLD + CYAN + "  VIX Trend-Following  " + RESET + _mode_badge(bm.get("VIX-TREND", "WATCH")))
+    if not vt:
+        out.append(DIM + "    (no open positions)" + RESET)
+    else:
+        out.append(DIM + "    Side  Strike  Expiry    EntryVIX  CurVIX  FavPts  PeakFav  HeldMin" + RESET)
+        for p in vt:
+            fav = p.get("favorable_pts", 0)
+            c = BRIGHT_GREEN if fav > 0 else (BRIGHT_RED if fav < 0 else "")
+            out.append(
+                f"    {p.get('side','?'):4s}  {p.get('strike',0):6.1f}  {p.get('expiry','-'):8s}  "
+                f"{p.get('entry_vix',0):7.2f}   {p.get('cur_vix',0):6.2f}  "
+                + c + f"{fav:+6.2f}" + RESET
+                + f"  {p.get('peak_favorable',0):6.2f}  {p.get('held_min',0):6.1f}")
     return out
 
 
@@ -484,6 +567,174 @@ def pick_state_file(here):
     return gth_state, history, "GTH brain (most recent)"
 
 
+def load_journal(here, max_trades=20):
+    """Load recent trades from vix_trades.json."""
+    path = here / "vix_trades.json"
+    trades, err = load_json(path)
+    if not trades or not isinstance(trades, list):
+        return [], err
+    return trades[-max_trades:], None
+
+
+def draw_journal(trades, term_width):
+    """Compact trade journal: recent trades table + summary."""
+    from datetime import date as _date
+    today_str = _date.today().isoformat()
+
+    if not trades:
+        return [DIM + "  (no trades in journal yet)" + RESET]
+
+    out = []
+    col_w = min(term_width - 4, 108)
+
+    # Column header
+    out.append(
+        DIM + BOLD
+        + f"  {'Time':5s}  {'Side':4s}  {'Strk':5s}  "
+        + f"{'EntVIX':6s}  {'ExVIX':5s}  {'  Z':5s}  "
+        + f"{'Held':5s}  {'PnL':>6s}  {'Regime':14s}  Reason"
+        + RESET
+    )
+    out.append(DIM + "  " + "─" * col_w + RESET)
+
+    today_trades = [t for t in trades if t.get("timestamp", "").startswith(today_str)]
+    all_wins  = sum(1 for t in trades if t.get("pnl_vix", 0) > 0)
+    total_pnl = sum(t.get("pnl_vix", 0) for t in trades)
+    today_pnl = sum(t.get("pnl_vix", 0) for t in today_trades)
+
+    for t in reversed(trades):  # newest first
+        ts       = t.get("timestamp", "")
+        is_today = ts.startswith(today_str)
+        time_part = ts[11:16] if len(ts) >= 16 else "??:??"
+
+        side   = t.get("side", "?")
+        strike = t.get("strike", 0)
+        ev     = t.get("entry_vix", 0)
+        xv     = t.get("exit_vix", 0)
+        z      = t.get("entry_zscore", 0)
+        held   = t.get("held_min", 0)
+        pnl    = t.get("pnl_vix", 0)
+        regime = (t.get("entry_regime") or "?")[:14]
+        reason = (t.get("reason") or "")[:32]
+
+        side_col = BRIGHT_RED + BOLD if side == "PUT" else BRIGHT_CYAN + BOLD
+        pnl_col  = BRIGHT_GREEN if pnl > 0 else (BRIGHT_RED if pnl < 0 else DIM)
+        row_dim  = "" if is_today else DIM
+        marker   = BRIGHT_YELLOW + BOLD + ">" + RESET if is_today else " "
+
+        row = (
+            f"  {marker}"
+            + row_dim + f"{time_part:5s}  " + RESET
+            + side_col + f"{side:4s}" + RESET
+            + row_dim + f"  {strike:5.1f}  {ev:6.2f}  {xv:5.2f}  {z:+5.2f}  {held:5.1f}  " + RESET
+            + pnl_col + f"{pnl:+6.2f}" + RESET
+            + DIM + f"  {regime:14s}  {reason}" + RESET
+        )
+        out.append(row)
+
+    # Summary footer
+    n        = len(trades)
+    win_rate = all_wins / n * 100 if n > 0 else 0
+    p_col    = BRIGHT_GREEN if total_pnl > 0 else (BRIGHT_RED if total_pnl < 0 else DIM)
+    t_col    = BRIGHT_GREEN if today_pnl > 0 else (BRIGHT_RED if today_pnl < 0 else DIM)
+    out.append(DIM + "  " + "─" * col_w + RESET)
+    out.append(
+        f"  {BOLD}Journal{RESET} last {n}  "
+        + f"win {win_rate:.0f}%  "
+        + f"total " + p_col + f"{total_pnl:+.2f}" + RESET
+        + f"  today " + t_col + f"{today_pnl:+.2f}" + RESET
+        + DIM + f"  ({len(today_trades)} trades today)" + RESET
+    )
+    return out
+
+
+def compose_frame(state, history, trades, state_file_age, source_label,
+                  state_name, history_name, tw, chart_height):
+    """Assemble the ENTIRE dashboard as one list of lines (top -> bottom).
+
+    Returns lines in priority order: the banner + header (what the operator
+    actually watches) come first and are never dropped. The chart height is
+    passed in so the caller can size it to fill whatever space is left.
+    """
+    lines = []
+
+    # 1) Alarms first (most important)
+    lines += alarm_banner(state, state_file_age, tw).split("\n")
+    lines.append("")
+
+    # 2) Brain source indicator
+    lines.append(DIM + "  watching: " + RESET + BOLD + source_label + RESET
+                 + DIM + "   (" + str(state_name) + ")" + RESET)
+    lines.append("")
+
+    # 3) Header card
+    lines += draw_header(state, state_file_age,
+                         len(history) if history else 0, tw).split("\n")
+    lines.append("")
+
+    # 4) BB chart (flexible height)
+    lines += draw_bb_chart(history, state, tw, chart_height)
+    lines.append("")
+
+    # 5) Positions
+    lines.append(BOLD + "  OPEN POSITIONS" + RESET)
+    lines += draw_positions(state)
+
+    # 6) Trade journal
+    lines.append("")
+    lines.append(BOLD + "  TRADE JOURNAL" + RESET
+                 + DIM + f"  (last {len(trades)}, newest first, > = today)" + RESET)
+    lines += draw_journal(trades, tw)
+
+    # 7) Footer
+    lines.append("")
+    lines.append(DIM + "  refresh: 2s | files: " + str(state_name)
+                 + " + " + str(history_name) + " | Ctrl-C to quit" + RESET)
+    return lines
+
+
+def fit_frame(state, history, state_file_age, source_label,
+              state_name, history_name, tw, th, here):
+    """Build a frame guaranteed to fit in `th` rows, keeping the TOP visible.
+
+    Strategy:
+      1. Shrink the trade journal (fewest rows) until even a minimum-height
+         chart fits inside the height budget.
+      2. Grow the chart to fill whatever vertical space is left over.
+      3. Clip every line to the terminal width so nothing wraps, then hard-cap
+         the row count from the BOTTOM as a last resort (top stays pinned).
+    """
+    budget = max(14, th - 1)          # leave 1 row so the shell doesn't scroll
+    MIN_JOURNAL = 4
+    MIN_CHART = 8
+
+    # 1) Shrink journal until the frame fits with a minimum chart.
+    journal_n = 20
+    while True:
+        trades, _ = load_journal(here, journal_n)
+        frame_min = compose_frame(state, history, trades, state_file_age,
+                                  source_label, state_name, history_name,
+                                  tw, MIN_CHART)
+        if len(frame_min) <= budget or journal_n <= MIN_JOURNAL:
+            break
+        journal_n = max(MIN_JOURNAL, journal_n - 4)
+
+    # 2) Grow the chart to fill the leftover space.
+    chart_lines_min = len(draw_bb_chart(history, state, tw, MIN_CHART))
+    non_chart = len(frame_min) - chart_lines_min
+    avail = budget - non_chart
+    chart_height = max(MIN_CHART, avail)
+    frame = compose_frame(state, history, trades, state_file_age,
+                          source_label, state_name, history_name,
+                          tw, chart_height)
+
+    # 3) No-wrap width clip + hard bottom cap (top is never dropped).
+    frame = [clip_visible(ln, tw) for ln in frame]
+    if len(frame) > budget:
+        frame = frame[:budget]
+    return frame
+
+
 def main():
     enable_ansi_on_windows()
     here = Path(__file__).parent
@@ -500,39 +751,11 @@ def main():
             if state_path.exists():
                 state_file_age = time.time() - state_path.stat().st_mtime
 
-            sys.stdout.write(CLEAR)
+            frame = fit_frame(state, history, state_file_age, source_label,
+                              state_path.name, history_path.name, tw, th, here)
 
-            # Alarms first (most important)
-            print(alarm_banner(state, state_file_age, tw))
-            print()
-
-            # Brain source indicator
-            print(DIM + "  watching: " + RESET + BOLD + source_label + RESET
-                  + DIM + "   (" + str(state_path.name) + ")" + RESET)
-            print()
-
-            # Header card
-            print(draw_header(state, state_file_age,
-                              len(history) if history else 0, tw))
-            print()
-
-            # BB chart - take whatever vertical space remains after header(~8) + positions(~6) + footer(~2)
-            chart_height = max(8, th - 22)
-            chart = draw_bb_chart(history, state, tw, chart_height)
-            for line in chart:
-                print(line)
-            print()
-
-            # Positions
-            print(BOLD + "  OPEN POSITIONS" + RESET)
-            for line in draw_positions(state):
-                print(line)
-
-            # Footer
-            print()
-            print(DIM + "  refresh: 2s | files: " + str(state_path.name)
-                  + " + " + str(history_path.name) + " | Ctrl-C to quit" + RESET)
-
+            # Draw the whole frame in one write (no trailing newline -> no scroll)
+            sys.stdout.write(CLEAR + "\n".join(frame))
             sys.stdout.flush()
             time.sleep(2)
     except KeyboardInterrupt:

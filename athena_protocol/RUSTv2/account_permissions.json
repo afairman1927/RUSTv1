@@ -1,7 +1,7 @@
 {
-  "schema": "athena_account_permissions_v1",
-  "updated": "2026-07-16",
-  "_purpose": "Single source of truth for per-broker instrument permissions. Every module resolves its allowed/blocked instruments from this file keyed by ATHENA_ACCOUNT (public | ibkr) instead of hard-coding a broker assumption inline.",
+  "schema": "athena_account_permissions_v2",
+  "updated": "2026-08-03",
+  "_purpose": "Single source of truth for per-connector compartments. Every module resolves its allowed/blocked instruments from this file keyed by ATHENA_ACCOUNT (public | ibkr | coinvest) instead of hard-coding a broker assumption inline. One book/module belongs to exactly ONE compartment; cross-compartment data flows only through journal/report files at the repo root.",
   "ibkr": {
     "leveraged_inverse_etfs": false,
     "vix_options_max_level": 2,
@@ -12,6 +12,20 @@
     "vix_options_max_level": 2,
     "leveraged_universe": ["TQQQ", "QLD", "SQQQ", "SSO", "UPRO", "SPXU"],
     "notes": "spread_capture_book.py is Public-only; must refuse to run if ATHENA_ACCOUNT=ibkr"
+  },
+  "coinvest": {
+    "enabled": false,
+    "leveraged_inverse_etfs": false,
+    "vix_options_max_level": 0,
+    "universe": [],
+    "notes": "placeholder compartment, FAIL CLOSED: no module may trade or fetch under this account until the Coinvest connector is identified/mapped and these permissions are set deliberately"
+  },
+  "reporting": {
+    "notion": {
+      "enabled": false,
+      "role": "human-readable mirror of validation artifacts: walk_forward_report.json, validation_funnel_report.json, trade_reshuffle_report.json, curriculum gate status",
+      "notes": "read-only mirror, never a control surface. Requires one-time Notion connector authorization in claude.ai settings; pushes are done by a scheduled Claude task, never by Python modules."
+    }
   },
   "leveraged_blacklist": [
     "TQQQ", "SQQQ", "SOXL", "SOXS", "UVXY", "SVXY", "UVIX", "SVIX",

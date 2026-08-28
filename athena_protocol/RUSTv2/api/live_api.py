@@ -23,6 +23,7 @@ from typing import Dict, Optional
 
 from fastapi import FastAPI, BackgroundTasks, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import psutil
 
@@ -39,6 +40,7 @@ WATCHDOG_JSON    = V2_ROOT / "_watchdog_state.json"
 OVERRIDES_JSON   = V2_ROOT / "brain_overrides.json"
 BRAIN_SCRIPT     = V2_ROOT / "brain" / "vix_mean_revert_brain.py"
 BRAIN_LOG        = V2_ROOT / "_vix_brain.log"
+JOURNAL_JSON     = V2_ROOT / "_trading_journal.json"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # App
@@ -90,6 +92,24 @@ def _read_json(path: Path):
     return None
 
 
+def _read_journal() -> list:
+    data = _read_json(JOURNAL_JSON)
+    return data if isinstance(data, list) else []
+
+
+def _write_journal(entries: list) -> None:
+    """Atomic replace — the journal is the only record of these trades, so a
+    crash mid-write must not truncate it."""
+    tmp = JOURNAL_JSON.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(entries, indent=2))
+    tmp.replace(JOURNAL_JSON)
+
+
+# Serialises read-modify-write cycles so two rapid submits cannot clobber
+# each other (each handler rewrites the whole list).
+journal_lock = asyncio.Lock()
+
+
 async def _live_payload() -> dict:
     brain   = _read_json(BRAIN_STATE_JSON)
     regime  = _read_json(REGIME_JSON)
@@ -99,6 +119,23 @@ async def _live_payload() -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 # Pydantic models
 # ─────────────────────────────────────────────────────────────────────────────
+
+class JournalEntry(BaseModel):
+    id:     Optional[int]   = None      # assigned server-side when absent
+    date:   str
+    time:   str
+    ticker: str
+    side:   str
+    qty:    float = 1.0
+    entry:  Optional[float] = None
+    exit:   Optional[float] = None
+    pnl:    Optional[float] = None
+    notes:  str = ""
+
+
+class JournalImport(BaseModel):
+    entries: list[JournalEntry]
+
 
 class LiveParamsRequest(BaseModel):
     bb_period:             Optional[int]   = None
@@ -124,6 +161,7 @@ async def root():
         "v2_root": str(V2_ROOT),
         "docs": "http://localhost:8001/docs",
         "ws": "ws://localhost:8001/ws/live",
+        "dashboard": "http://localhost:8001/ui/BRAIN_STATUS.html",
     }
 
 
@@ -229,6 +267,69 @@ async def restart_brain(background_tasks: BackgroundTasks):
 
     background_tasks.add_task(_spawn)
     return {"status": "ok", "killed_pids": killed, "message": "Brain restarting in 2s"}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Trading journal — manual discretionary trade log, backs BRAIN_STATUS.html.
+# Unrelated to spread_capture_journal.jsonl, which the scan feed owns.
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/journal")
+async def journal_list():
+    entries = _read_journal()
+    return {"entries": entries, "path": str(JOURNAL_JSON), "count": len(entries)}
+
+
+@app.post("/api/journal")
+async def journal_add(entry: JournalEntry):
+    async with journal_lock:
+        entries = _read_journal()
+        rec = entry.model_dump()
+        if rec.get("id") is None:
+            rec["id"] = int(datetime.now().timestamp() * 1000)
+        # Client ids are wall-clock ms and can collide across devices/tabs.
+        while any(e.get("id") == rec["id"] for e in entries):
+            rec["id"] += 1
+        entries.append(rec)
+        _write_journal(entries)
+    return {"status": "ok", "entry": rec, "count": len(entries)}
+
+
+@app.delete("/api/journal/{entry_id}")
+async def journal_delete(entry_id: int):
+    async with journal_lock:
+        entries = _read_journal()
+        kept = [e for e in entries if e.get("id") != entry_id]
+        if len(kept) == len(entries):
+            raise HTTPException(status_code=404, detail=f"No entry with id {entry_id}")
+        _write_journal(kept)
+    return {"status": "ok", "deleted": entry_id, "count": len(kept)}
+
+
+@app.post("/api/journal/import")
+async def journal_import(payload: JournalImport):
+    """One-shot migration from the old browser-localStorage journal. Skips ids
+    already on disk, so re-running it cannot duplicate entries."""
+    async with journal_lock:
+        entries = _read_journal()
+        have = {e.get("id") for e in entries}
+        added = [r for r in (e.model_dump() for e in payload.entries)
+                 if r.get("id") is not None and r["id"] not in have]
+        if added:
+            entries.extend(added)
+            entries.sort(key=lambda e: (e.get("date", ""), e.get("time", "")))
+            _write_journal(entries)
+    return {"status": "ok", "imported": len(added),
+            "skipped": len(payload.entries) - len(added), "count": len(entries)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Static dashboard — serving BRAIN_STATUS.html from this origin is what makes
+# its relative fetch()es for the state JSONs work at all (file:// blocks them).
+# Mounted last so it cannot shadow the /api routes above.
+# ─────────────────────────────────────────────────────────────────────────────
+
+app.mount("/ui", StaticFiles(directory=str(V2_ROOT), html=True), name="ui")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

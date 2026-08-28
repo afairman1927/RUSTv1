@@ -44,15 +44,38 @@ Data flow -- this module does NOT talk to any broker API itself:
               "volume": 1234, "open_interest": 5678 } ] } ]
     }
 
-Entry gates (ALL must pass for a contract to journal as a candidate):
-  - IV-regime: IV-rank of the underlying's ATM IV over its trailing 60d
-    observation history >= IV_RANK_FLOOR, OR VIX percentile over trailing
-    60d of stored VIX observations >= VIX_PCTL_FLOOR. (Liquidity provision
-    only makes sense inside a vol regime, not all the time.)
-  - Spread-width: quoted (ask-bid)/mid wider than SPREAD_MULT_GATE x the
-    rolling baseline for that (symbol, DTE-bucket, moneyness-bucket).
-    Baseline = median of prior per-scan medians; needs BASELINE_MIN_OBS
-    scans before the gate can arm (INSUFFICIENT_BASELINE until then).
+Entry gates -- ORDER MATTERS (the layer cake, bottom-up). ALL must pass:
+
+  1. MEAN-REVERSION BASE SIGNAL (the edge). The underlying must be
+     STRETCHED: |z-score| of spot vs its own trailing mean >= MR_Z_ENTRY.
+     Spread capture is an EXECUTION edge, not a directional one -- filling
+     at the bid is worth ~a few % of premium, while an underlying that
+     keeps running against the position costs multiples of that. Capture
+     only rides on top of a directional edge that already survived
+     validation; mean reversion is the family that does (see
+     VALIDATION_REORDER_2026-08-03.md). No stretch -> no candidates, no
+     matter how wide the book is.
+     Side follows the reversion, not the trend: spot stretched HIGH means
+     the expected move is DOWN, so PUT-side capture; stretched LOW -> CALL.
+     Contracts on the wrong side of the expected reversion are rejected
+     even when their spread is gorgeous (MR_SIDE_MISMATCH).
+  2. IV-regime: IV-rank of the underlying's ATM IV over its trailing 60d
+     observation history >= IV_RANK_FLOOR, OR VIX percentile over trailing
+     60d of stored VIX observations >= VIX_PCTL_FLOOR. (Liquidity provision
+     only makes sense inside a vol regime, not all the time.)
+  3. Spread-width: quoted (ask-bid)/mid wider than SPREAD_MULT_GATE x the
+     rolling baseline for that (symbol, DTE-bucket, moneyness-bucket).
+     Baseline = median of prior per-scan medians; needs BASELINE_MIN_OBS
+     scans before the gate can arm (INSUFFICIENT_BASELINE until then).
+
+Z-source for gate 1, in priority order:
+  a. snapshot underlying's "price_history": list of DAILY closes (oldest
+     first) -- what the fetch session should supply (get_price_history).
+     A daily-bar z-score is the same statistic the MR screener uses.
+  b. fallback: the book's own accumulated per-scan spot series. Needs
+     MR_MIN_OBS observations and is coarser (3 scans/day), so it is
+     tagged z_source="scan_history" in the journal -- treat those
+     candidates as weaker evidence.
 
 Fill-quality metric (the thing actually being tested, NOT directional P&L):
   - fill_vs_spread = (fill - mid) / (ask - bid): -0.5 = at bid, +0.5 = at ask
@@ -84,7 +107,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
 # Paths (same conventions as mean_reversion_screener.py)
@@ -108,6 +131,9 @@ ENABLED        = os.getenv("ATHENA_SPREAD_CAPTURE_ENABLED", "0") == "1"
 # ---------------------------------------------------------------------------
 # Gate parameters (defaults; env/CLI overridable)
 # ---------------------------------------------------------------------------
+MR_Z_ENTRY           = float(os.getenv("ATHENA_SC_MR_Z_ENTRY", "1.5"))
+MR_Z_WINDOW          = int(os.getenv("ATHENA_SC_MR_Z_WINDOW", "20"))
+MR_MIN_OBS           = int(os.getenv("ATHENA_SC_MR_MIN_OBS", "20"))
 IV_RANK_FLOOR        = float(os.getenv("ATHENA_SC_IV_RANK_FLOOR", "0.20"))
 VIX_PCTL_FLOOR       = float(os.getenv("ATHENA_SC_VIX_PCTL_FLOOR", "0.20"))
 SPREAD_MULT_GATE     = float(os.getenv("ATHENA_SC_SPREAD_MULT", "1.5"))
@@ -278,6 +304,66 @@ def _push(series: List[list], now: datetime, value: float,
 
 
 # ---------------------------------------------------------------------------
+# Gate 1: mean-reversion base signal on the underlying
+# ---------------------------------------------------------------------------
+def zscore(values: Sequence[float], window: int = MR_Z_WINDOW) -> Optional[float]:
+    """z of the LAST value vs the mean/stdev of the trailing `window` values
+    (the same statistic mean_reversion_screener.py gates on). None when the
+    sample is too small or degenerate (flat series -> no meaningful stretch)."""
+    if len(values) < 2:
+        return None
+    tail = list(values[-window:])
+    n = len(tail)
+    mean = sum(tail) / n
+    var = sum((v - mean) ** 2 for v in tail) / (n - 1)
+    if var <= 0:
+        return None
+    return (tail[-1] - mean) / math.sqrt(var)
+
+
+def mr_signal(spot: float, price_history: Optional[Sequence[float]],
+              scan_series: List[list], now: datetime) -> dict:
+    """The base-signal gate. Returns the stretch verdict for one underlying.
+
+    favored_side: the side that PROFITS FROM THE REVERSION --
+      spot stretched HIGH (z >= +entry) -> expected move DOWN -> "P"
+      spot stretched LOW  (z <= -entry) -> expected move UP   -> "C"
+    """
+    if price_history and len(price_history) >= 2:
+        series = [float(p) for p in price_history]
+        # the live spot is the most recent observation for z purposes
+        if spot > 0 and not math.isclose(series[-1], spot, rel_tol=1e-9):
+            series.append(float(spot))
+        source, obs = "daily_history", len(series)
+    else:
+        series = _window_values(scan_series, now, days=HISTORY_WINDOW_DAYS)
+        if spot > 0:
+            series = series + [float(spot)]
+        source, obs = "scan_history", len(series)
+
+    min_obs = 2 if source == "daily_history" else MR_MIN_OBS
+    if obs < min_obs:
+        return {"z": None, "z_source": source, "z_obs": obs,
+                "stretched": None, "favored_side": None,
+                "reason": f"INSUFFICIENT_HISTORY ({obs}/{min_obs} obs)"}
+
+    z = zscore(series)
+    if z is None:
+        return {"z": None, "z_source": source, "z_obs": obs,
+                "stretched": None, "favored_side": None,
+                "reason": "DEGENERATE_SERIES (zero variance)"}
+
+    stretched = abs(z) >= MR_Z_ENTRY
+    favored = None
+    if stretched:
+        favored = "P" if z > 0 else "C"
+    return {"z": round(z, 3), "z_source": source, "z_obs": obs,
+            "stretched": stretched, "favored_side": favored,
+            "reason": ("STRETCHED" if stretched
+                       else f"NOT_STRETCHED (|z|={abs(z):.2f} < {MR_Z_ENTRY})")}
+
+
+# ---------------------------------------------------------------------------
 # Fill-quality math (the actual performance metric of this book)
 # ---------------------------------------------------------------------------
 def fill_metrics(fill: float, bid: float, ask: float,
@@ -348,8 +434,18 @@ def normalize_snapshot(raw: dict) -> dict:
             spot = float(u.get("spot") or u.get("last") or 0.0)
         except (TypeError, ValueError):
             spot = 0.0
+        # daily closes for the mean-reversion gate (oldest first). Accepts a
+        # bare list of numbers or a list of {"close": x} / {"c": x} bars.
+        hist: List[float] = []
+        for row in (u.get("price_history") or u.get("closes") or []):
+            try:
+                hist.append(float(row if isinstance(row, (int, float))
+                                  else (row.get("close", row.get("c")))))
+            except (TypeError, ValueError, AttributeError):
+                continue
         if sym:
-            out.append({"symbol": sym, "spot": spot, "contracts": contracts})
+            out.append({"symbol": sym, "spot": spot, "contracts": contracts,
+                        "price_history": hist})
     vix = raw.get("vix")
     try:
         vix = float(vix) if vix is not None else None
@@ -384,11 +480,17 @@ def evaluate_snapshot(snap: dict, baselines: dict, perms: dict) -> dict:
     summaries: List[dict] = []
     skipped_out_of_universe: List[str] = []
 
+    spot_hist: dict = baselines.setdefault("spot", {})
+
     for under in snap["underlyings"]:
         sym, spot = under["symbol"], under["spot"]
         if sym not in universe:
             skipped_out_of_universe.append(sym)
             continue
+
+        # ---- GATE 1: mean-reversion base signal (before anything else) ----
+        sym_spot_hist = spot_hist.setdefault(sym, [])
+        mr = mr_signal(spot, under.get("price_history"), sym_spot_hist, now)
 
         usable, bucket_scan = [], {}
         for c in under["contracts"]:
@@ -420,6 +522,7 @@ def evaluate_snapshot(snap: dict, baselines: dict, perms: dict) -> dict:
             iv_gate = any(checks)
 
         n_cand = 0
+        n_side_rejected = 0
         for c, pct, dte, bucket in usable:
             key = f"{sym}|{bucket}"
             base_series = spreads_hist.get(key, [])
@@ -431,7 +534,16 @@ def evaluate_snapshot(snap: dict, baselines: dict, perms: dict) -> dict:
             else:
                 baseline, mult, spread_gate = None, None, None  # not armed yet
 
-            if spread_gate is True and iv_gate is True:
+            # gate 1 applies per-contract too: only the side that profits
+            # from the expected reversion is eligible. A wide book on the
+            # wrong side is a trap, not an opportunity.
+            side_ok = (mr["stretched"] is True
+                       and c["right"] == mr["favored_side"])
+            if (mr["stretched"] is True and not side_ok
+                    and spread_gate is True and iv_gate is True):
+                n_side_rejected += 1
+
+            if side_ok and spread_gate is True and iv_gate is True:
                 n_cand += 1
                 mid = (c["bid"] + c["ask"]) / 2.0
                 candidates.append({
@@ -447,12 +559,19 @@ def evaluate_snapshot(snap: dict, baselines: dict, perms: dict) -> dict:
                     "spread_mult": round(mult, 3),
                     "iv": c["iv"], "atm_iv": atm_iv, "iv_rank": iv_rank,
                     "vix": vix, "vix_pctl_60d": vix_pctl,
+                    # gate 1 provenance -- the directional edge under the capture
+                    "mr_z": mr["z"], "mr_z_source": mr["z_source"],
+                    "mr_z_obs": mr["z_obs"], "mr_favored_side": mr["favored_side"],
                 })
 
         summaries.append({
             "symbol": sym, "spot": spot,
             "contracts": len(under["contracts"]), "usable": len(usable),
+            "mr_z": mr["z"], "mr_z_source": mr["z_source"],
+            "mr_stretched": mr["stretched"], "mr_favored_side": mr["favored_side"],
+            "mr_reason": mr["reason"],
             "atm_iv": atm_iv, "iv_rank": iv_rank, "iv_gate": iv_gate,
+            "side_rejected": n_side_rejected,
             "candidates": n_cand,
         })
 
@@ -461,6 +580,8 @@ def evaluate_snapshot(snap: dict, baselines: dict, perms: dict) -> dict:
             _push(spreads_hist.setdefault(f"{sym}|{bucket}", []), now, median(pcts))
         if atm_iv is not None:
             _push(sym_iv_hist, now, atm_iv)
+        if spot > 0:
+            _push(sym_spot_hist, now, spot)
 
     if vix is not None:
         _push(vix_hist, now, float(vix))
@@ -472,7 +593,10 @@ def evaluate_snapshot(snap: dict, baselines: dict, perms: dict) -> dict:
             "underlyings": summaries,
             "skipped_out_of_universe": sorted(set(skipped_out_of_universe)),
             "candidates": len(candidates),
-            "gates": {"iv_rank_floor": IV_RANK_FLOOR,
+            "gate_order": ["mean_reversion", "iv_regime", "spread_width"],
+            "gates": {"mr_z_entry": MR_Z_ENTRY,
+                      "mr_z_window": MR_Z_WINDOW,
+                      "iv_rank_floor": IV_RANK_FLOOR,
                       "vix_pctl_floor": VIX_PCTL_FLOOR,
                       "spread_mult": SPREAD_MULT_GATE,
                       "baseline_min_obs": BASELINE_MIN_OBS},
@@ -532,9 +656,15 @@ def print_scan(result: dict, journaling: bool) -> None:
     for s in scan["underlyings"]:
         ir = s["iv_rank"] if s["iv_rank"] is None else round(s["iv_rank"], 2)
         gate = {True: "PASS", False: "fail", None: "n/a (insufficient history)"}[s["iv_gate"]]
-        print(f"  {s['symbol']:<5} spot={s['spot']:<8} usable={s['usable']}/{s['contracts']}"
-              f"  ATM-IV={s['atm_iv']}  IV-rank={ir}  iv_gate={gate}"
-              f"  candidates={s['candidates']}")
+        mr_gate = {True: "PASS", False: "fail", None: "n/a"}[s["mr_stretched"]]
+        print(f"  {s['symbol']:<5} spot={s['spot']:<8} usable={s['usable']}/{s['contracts']}")
+        print(f"        (1) mean-reversion: z={s['mr_z']} [{s['mr_z_source']}]"
+              f"  {mr_gate} -- {s['mr_reason']}"
+              + (f"  favors {s['mr_favored_side']}-side" if s['mr_favored_side'] else ""))
+        print(f"        (2) IV regime: ATM-IV={s['atm_iv']} rank={ir}  {gate}")
+        print(f"        (3) spread width -> candidates={s['candidates']}"
+              + (f"  ({s['side_rejected']} rejected: wrong side of the reversion)"
+                 if s['side_rejected'] else ""))
     if scan["skipped_out_of_universe"]:
         print(f"  skipped (outside public.leveraged_universe): "
               f"{', '.join(scan['skipped_out_of_universe'])}")
