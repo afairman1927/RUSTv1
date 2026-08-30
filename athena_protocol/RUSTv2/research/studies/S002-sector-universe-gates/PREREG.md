@@ -2,8 +2,9 @@
 
 **Written:** 2026-08-13
 **Status:** written before results were examined · **not to be edited after**
-**Registry status:** NOT YET REGISTERED — draft for operator review. Do not add
-the `REGISTRY.md` row until the operator approves this pre-registration.
+**Registry status:** REGISTERED in `REGISTRY.md` 2026-08-29 on operator approval.
+Part A (exploratory diagnostic) ran 2026-08-13; the binding Part B rule below
+is **not yet adjudicated**.
 
 > Editing this file after seeing results converts a test into a search. If the
 > rule turns out to be wrong, open a new study and record in `REGISTRY.md` that
