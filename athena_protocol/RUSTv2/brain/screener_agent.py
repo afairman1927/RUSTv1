@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sys
@@ -192,9 +193,9 @@ def run_once(verbose: bool = True) -> dict | None:
     return result
 
 
-def watch_loop(interval: int = POLL_INTERVAL_SEC) -> None:
-    """Continuous polling loop. Journals every ENTER/WATCH recommendation."""
-    from claude_analyst import analyze_screener_results
+async def watch_loop(interval: int = POLL_INTERVAL_SEC) -> None:
+    """Async continuous polling loop. Journals every ENTER/WATCH recommendation."""
+    from claude_analyst import analyze_screener_results_async
 
     last_alert: dict[str, float] = {}   # symbol -> epoch of last recommendation
     print(f"[SCREENER-AGENT] watch mode — polling every {interval}s  "
@@ -205,18 +206,18 @@ def watch_loop(interval: int = POLL_INTERVAL_SEC) -> None:
         try:
             state = _load_live_state()
             if state is None:
-                time.sleep(interval)
+                await asyncio.sleep(interval)
                 continue
 
             regime = state.get("regime", "UNKNOWN")
 
             if regime in GATED_REGIMES:
-                time.sleep(interval)
+                await asyncio.sleep(interval)
                 continue
 
             triggers = _filter_triggers(state, last_alert)
             if not triggers:
-                time.sleep(interval)
+                await asyncio.sleep(interval)
                 continue
 
             # Include stretched context so Claude has the full picture
@@ -233,7 +234,7 @@ def watch_loop(interval: int = POLL_INTERVAL_SEC) -> None:
                 "context_symbols":  context[:10],
             }
 
-            result = analyze_screener_results(screener_state)
+            result = await analyze_screener_results_async(screener_state)
             _print_rec(result, regime)
 
             if result.get("action") in ("ENTER", "WATCH"):
@@ -260,7 +261,7 @@ def watch_loop(interval: int = POLL_INTERVAL_SEC) -> None:
             stamp = datetime.now(ET).strftime("%H:%M:%S")
             print(f"[{stamp}] [SCREENER-AGENT] error in loop: {e}")
 
-        time.sleep(interval)
+        await asyncio.sleep(interval)
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +340,6 @@ if __name__ == "__main__":
         if result:
             print(json.dumps(result, indent=2))
     elif args.watch:
-        watch_loop(interval=args.interval)
+        asyncio.run(watch_loop(interval=args.interval))
     else:
         ap.print_help()

@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import os
@@ -296,11 +297,20 @@ class L2Agent:
     # -- analysis -------------------------------------------------------------
 
     def _analyse(self, snapshot: dict) -> Optional[dict]:
-        """Call Claude and return the result dict, or None on no-change."""
+        """Sync: call Claude and return result, or None if snapshot unchanged."""
         if not _snapshot_changed(self._prev_snap, snapshot):
             return None
         from claude_analyst import analyze_l2_snapshot
         result = analyze_l2_snapshot(snapshot)
+        self._prev_snap = snapshot
+        return result
+
+    async def _analyse_async(self, snapshot: dict) -> Optional[dict]:
+        """Async variant: use inside asyncio watch loops."""
+        if not _snapshot_changed(self._prev_snap, snapshot):
+            return None
+        from claude_analyst import analyze_l2_snapshot_async
+        result = await analyze_l2_snapshot_async(snapshot)
         self._prev_snap = snapshot
         return result
 
@@ -382,7 +392,7 @@ class L2Agent:
             self.disconnect()
 
     def run_watch(self) -> None:
-        """Continuous loop. Switches symbol when the screener agent updates."""
+        """Sync continuous loop (IB event-loop managed by ib library)."""
         self.connect()
         print(f"[L2-ANALYST] watch mode — interval={self.interval}s  "
               f"(Ctrl-C to stop)")
@@ -408,6 +418,42 @@ class L2Agent:
                     stamp = datetime.now(ET).strftime("%H:%M:%S")
                     print(f"[{stamp}] [L2-ANALYST] waiting for screener pick...")
                     self.conn.ib.sleep(self.interval)
+
+        except KeyboardInterrupt:
+            print("\n[L2-ANALYST] interrupted — exiting")
+        finally:
+            self.disconnect()
+
+    async def run_watch_async(self) -> None:
+        """Async continuous loop — uses asyncio.sleep instead of ib.sleep.
+        Use only with ib_async (not ib_insync) where the IB socket shares
+        the asyncio event loop. Entry point: asyncio.run(agent.run_watch_async()).
+        """
+        self.connect()
+        print(f"[L2-ANALYST] async watch mode — interval={self.interval}s  "
+              f"(Ctrl-C to stop)")
+        sys.stdout.flush()
+
+        try:
+            while True:
+                desired = self._current_symbol()
+                if desired and desired != self._symbol:
+                    print(f"[L2-ANALYST] switching → {desired}")
+                    self._sub(desired)
+
+                if self._symbol and self._ticker:
+                    await asyncio.sleep(self.interval)
+                    snap = _build_snapshot(
+                        self._symbol, self._ticker, self._depth_ticker)
+                    if snap["price"]:
+                        result = await self._analyse_async(snap)
+                        if result:
+                            self._handle_result(result, snap)
+                            self._write_state(snap, result)
+                else:
+                    stamp = datetime.now(ET).strftime("%H:%M:%S")
+                    print(f"[{stamp}] [L2-ANALYST] waiting for screener pick...")
+                    await asyncio.sleep(self.interval)
 
         except KeyboardInterrupt:
             print("\n[L2-ANALYST] interrupted — exiting")

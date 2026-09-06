@@ -20,6 +20,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sys
@@ -79,7 +80,7 @@ No prose outside the block. Keep rationale fields under 120 characters.
 """
 
 # ---------------------------------------------------------------------------
-# Client (lazy — only created when first needed)
+# Sync client (lazy)
 # ---------------------------------------------------------------------------
 _client = None
 
@@ -97,10 +98,45 @@ def _get_client():
 
 
 def _call(user_content: str) -> str:
-    """Single API call with system-prompt caching. Returns raw response text."""
-    import anthropic
+    """Sync API call with system-prompt caching. Returns raw response text."""
     client = _get_client()
     resp = client.messages.create(
+        model=MODEL,
+        max_tokens=MAX_TOKENS,
+        system=[
+            {
+                "type": "text",
+                "text": _SYSTEM,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        messages=[{"role": "user", "content": user_content}],
+    )
+    return resp.content[0].text
+
+
+# ---------------------------------------------------------------------------
+# Async client (lazy) — preferred for watch loops
+# ---------------------------------------------------------------------------
+_async_client = None
+
+def _get_async_client():
+    global _async_client
+    if _async_client is None:
+        if not _API_KEY:
+            raise RuntimeError(
+                "No Anthropic key found. Set CLAUDE_KEY in .env or "
+                "ANTHROPIC_API_KEY in the environment."
+            )
+        import anthropic
+        _async_client = anthropic.AsyncAnthropic(api_key=_API_KEY)
+    return _async_client
+
+
+async def _async_call(user_content: str) -> str:
+    """Async API call with system-prompt caching. Returns raw response text."""
+    client = _get_async_client()
+    resp = await client.messages.create(
         model=MODEL,
         max_tokens=MAX_TOKENS,
         system=[
@@ -240,6 +276,97 @@ def session_debrief(
             f"Session data:\n```json\n{json.dumps(payload, indent=2)}\n```"
         )
         raw = _call(prompt)
+        result = _parse_json(raw)
+        return {
+            "win_rate":        float(result.get("win_rate", 0.0)),
+            "pnl":             float(result.get("pnl", 0.0)),
+            "trade_count":     int(result.get("trade_count", len(trades))),
+            "top_performer":   result.get("top_performer"),
+            "drag":            result.get("drag"),
+            "regime_breakdown": result.get("regime_breakdown", {}),
+            "action_items":    result.get("action_items", []),
+            "rationale":       result.get("rationale", ""),
+        }
+    except Exception as e:
+        return {
+            "win_rate": 0.0, "pnl": 0.0, "trade_count": len(trades),
+            "top_performer": None, "drag": None, "regime_breakdown": {},
+            "action_items": [], "rationale": f"analyst unavailable: {e}",
+        }
+
+
+# ---------------------------------------------------------------------------
+# Async public API — same contracts as above, non-blocking
+# ---------------------------------------------------------------------------
+
+async def analyze_screener_results_async(screener_state: dict) -> dict:
+    """Async variant of analyze_screener_results. Use inside asyncio watch loops."""
+    try:
+        prompt = (
+            "Analyse these live mean-reversion screener results and recommend "
+            "which setup (if any) is worth entering now. Return the result as "
+            "specified.\n\n"
+            f"Screener state:\n```json\n{json.dumps(screener_state, indent=2)}\n```"
+        )
+        raw = await _async_call(prompt)
+        result = _parse_json(raw)
+        return {
+            "top_pick":   result.get("top_pick"),
+            "action":     result.get("action", "STAND_DOWN"),
+            "conviction": float(result.get("conviction", 0.0)),
+            "rationale":  result.get("rationale", ""),
+            "gate_flags": result.get("gate_flags", []),
+            "ranked":     result.get("ranked", []),
+        }
+    except Exception as e:
+        return {
+            "top_pick": None, "action": "STAND_DOWN", "conviction": 0.0,
+            "rationale": f"analyst unavailable: {e}", "gate_flags": [], "ranked": [],
+        }
+
+
+async def analyze_l2_snapshot_async(orderbook: dict) -> dict:
+    """Async variant of analyze_l2_snapshot. Use inside asyncio watch loops."""
+    try:
+        prompt = (
+            "Interpret this IBKR Level 2 order book snapshot. Identify "
+            "bid/ask imbalances, accumulation or distribution patterns, "
+            "and momentum exhaustion signals. Return the result as specified.\n\n"
+            f"Order book:\n```json\n{json.dumps(orderbook, indent=2)}\n```"
+        )
+        raw = await _async_call(prompt)
+        result = _parse_json(raw)
+        return {
+            "bias":        result.get("bias", "NEUTRAL"),
+            "conviction":  float(result.get("conviction", 0.0)),
+            "patterns":    result.get("patterns", []),
+            "rationale":   result.get("rationale", ""),
+            "entry_price": result.get("entry_price"),
+        }
+    except Exception as e:
+        return {
+            "bias": "NEUTRAL", "conviction": 0.0,
+            "patterns": [], "rationale": f"analyst unavailable: {e}",
+            "entry_price": None,
+        }
+
+
+async def session_debrief_async(
+    trades: list,
+    learned_state: Optional[dict] = None,
+) -> dict:
+    """Async variant of session_debrief. Use inside asyncio watch loops."""
+    try:
+        payload = {"trades": trades}
+        if learned_state:
+            payload["learned_state"] = learned_state
+        prompt = (
+            "Summarise today's scanner trading session. Identify what worked, "
+            "what dragged, and surface 1-3 concrete action items for tomorrow. "
+            "Return the result as specified.\n\n"
+            f"Session data:\n```json\n{json.dumps(payload, indent=2)}\n```"
+        )
+        raw = await _async_call(prompt)
         result = _parse_json(raw)
         return {
             "win_rate":        float(result.get("win_rate", 0.0)),
