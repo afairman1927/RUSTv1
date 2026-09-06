@@ -1,0 +1,66 @@
+{
+  "schema": "athena_validation_funnel_v1",
+  "generated_at": "2026-08-30T09:39:44.722882+00:00",
+  "source_schema": "athena_walk_forward_v1",
+  "source_generated_at": "2026-08-30T09:39:23.431910+00:00",
+  "data_source": "stitched_archive",
+  "stages": [
+    {
+      "stage": "a",
+      "name": "OOS Sharpe (daily, annualized)",
+      "value": -11.605,
+      "threshold": ">= 0.5",
+      "pass": false,
+      "note": ""
+    },
+    {
+      "stage": "b",
+      "name": "OOS max drawdown %",
+      "value": 10.4,
+      "threshold": "<= 35.0",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "stage": "c",
+      "name": "IS/OOS Sharpe degradation ratio",
+      "value": null,
+      "threshold": "<= 3.0",
+      "pass": true,
+      "note": "both <= 0"
+    },
+    {
+      "stage": "d",
+      "name": "OOS trade count",
+      "value": 636,
+      "threshold": ">= 20",
+      "pass": true,
+      "note": ""
+    },
+    {
+      "stage": "e",
+      "name": "Deflated Sharpe probability",
+      "value": 0.0,
+      "threshold": ">= 0.95",
+      "pass": false,
+      "note": "benchmark E[maxSR] = 0.0273 over 4 trials"
+    },
+    {
+      "stage": "f",
+      "name": "Expectancy with slippage 0.05/side",
+      "value": -11.27,
+      "threshold": "> 0",
+      "pass": false,
+      "note": "net $-7168.6, sharpe -2.4438/trade"
+    }
+  ],
+  "passed_all": false,
+  "double_cost_stress": {
+    "slip_per_side": 0.1,
+    "commission_x2": 2.0,
+    "avg_trade_pnl": -22.92,
+    "net_pnl": -14576.6,
+    "verdict": "FAILS_2X"
+  },
+  "verdict": "FAIL"
+}

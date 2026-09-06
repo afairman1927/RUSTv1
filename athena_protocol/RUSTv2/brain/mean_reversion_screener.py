@@ -72,16 +72,18 @@ import zoneinfo
 import numpy as np
 
 # ---------------------------------------------------------------------------
-# Paths (same conventions as session_reporter.py)
+# Paths (migrated to lib.paths)
 # ---------------------------------------------------------------------------
 _HERE        = Path(__file__).resolve().parent
 RUST_ROOT    = _HERE.parent                                # .../RUSTv2/
-REPORTS_DIR  = RUST_ROOT / "reports" / "SCREENER"
-JOURNAL_FILE = RUST_ROOT / "mean_reversion_journal.jsonl"
-TRIGGER_FILE = RUST_ROOT / "mean_reversion_triggers.jsonl"
-SNAPSHOT_FILE = RUST_ROOT / "_mean_reversion_state.json"       # matches _*_state.json gitignore pattern
-LIVE_PULSE_FILE = RUST_ROOT / "_mean_reversion_live_state.json"  # per-poll status, for mr_dashboard.py
-BRAIN_STATE  = RUST_ROOT / "_vix_brain_state.json"         # read-only regime tag source
+
+from lib.paths import (REPORTS_DIR as _REPORTS_BASE, MR_JOURNAL as JOURNAL_FILE,
+                       MR_TRIGGERS as TRIGGER_FILE, MR_STATE as SNAPSHOT_FILE,
+                       MR_LIVE_STATE as LIVE_PULSE_FILE, VIX_BRAIN_STATE as BRAIN_STATE)
+from lib.journal import append_jsonl as _append_jsonl
+from lib.state import load_state, save_state
+
+REPORTS_DIR  = _REPORTS_BASE / "SCREENER"
 
 ET = zoneinfo.ZoneInfo("America/New_York")
 
@@ -720,13 +722,8 @@ def read_regime() -> dict:
 
 # ---------------------------------------------------------------------------
 # Journaling (additive -- never touches vix_trades.json / existing reports)
+# _append_jsonl is now imported from lib.journal
 # ---------------------------------------------------------------------------
-def _append_jsonl(path: Path, obj: dict) -> None:
-    try:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(obj, default=str) + "\n")
-    except Exception as e:
-        print(f"[SCREENER] journal write failed ({path.name}): {e}", file=sys.stderr)
 
 
 def _report_path(d: date) -> Path:

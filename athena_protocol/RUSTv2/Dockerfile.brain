@@ -1,0 +1,40 @@
+# ============================================================================
+# Athena Brain modules — shared Python image for:
+#   - vix_mean_revert_brain.py     (primary trading brain -> UDP 25005 to sniper)
+#   - international_regime_tracker.py  (world-markets regime screener -> UDP 25010)
+#   - watchdog.py                  (process monitor / Telegram alerts)
+#
+# Each module runs as its OWN container from this SAME image; the module to
+# run is selected at `docker run` / compose time via the CMD override, e.g.:
+#   docker run athena-brain python brain/international_regime_tracker.py
+#
+# Build context MUST be RUSTv2/ (so brain/ and requirements.txt resolve):
+#   docker build -f Dockerfile.brain -t athena-brain .
+# ============================================================================
+
+FROM python:3.13-slim-bookworm AS base
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# System deps: build tools for any C-extension wheels (polars/numpy prebuilt,
+# but keep gcc for safety), plus tzdata for pytz-based schedule windows.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY brain/ ./brain/
+COPY operator_overrides.json manual_watchlist.json warroom.json intl_regime_profile.json ./
+
+RUN useradd -m -u 10001 athena \
+    && chown -R athena:athena /app
+USER athena
+
+# Default: run the primary trading brain. Override CMD per-service in compose.
+CMD ["python", "brain/vix_mean_revert_brain.py"]

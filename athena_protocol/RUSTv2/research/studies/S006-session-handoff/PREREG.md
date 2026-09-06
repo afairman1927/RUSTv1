@@ -1,4 +1,4 @@
-# S005 — Pre-registration: cross-session handoff as a pre-open regime forecast
+# S006 — Pre-registration: cross-session handoff as a pre-open regime forecast
 
 **Written:** 2026-08-29
 **Status:** written before results were examined · **not to be edited after**

@@ -1,0 +1,238 @@
+{
+  "study": "S007-trigger-outcomes",
+  "repo_root": "/sessions/rcw-014aciu4vxcehytc6ruryaqb/mnt/athena_protocol/RUSTv2",
+  "generated_utc": "2026-08-31T06:57:38.856853+00:00",
+  "inputs": [
+    {
+      "path": "mean_reversion_triggers.jsonl",
+      "bytes": 1856007,
+      "sha256": "fe099da13eeb8a110e747b6545bb55eb50a6e7e435398db32723e9cf3960616f"
+    },
+    {
+      "path": "mean_reversion_journal.jsonl",
+      "bytes": 491648,
+      "sha256": "ec6c6b0ac931c60569da3596707498fb419c490aa210ed9a780b01622a8ad211"
+    },
+    {
+      "path": "research/studies/S007-trigger-outcomes/analyze.py",
+      "bytes": 43046,
+      "sha256": "fa77a02051d31c01b65a45e78248b14829118a3c8545337765e434a8de1f9533"
+    },
+    {
+      "path": "brain/mean_reversion_screener.py",
+      "bytes": 50817,
+      "sha256": "dab1677e404d524bcec716bc9d1d3b728abb8d8417a62dc982c03d17565ba6b4"
+    }
+  ],
+  "screener_panel": {
+    "glob": "reports/SCREENER/*/*/*_SCREENER.json",
+    "file_count": 50,
+    "date_range": [
+      "2026-07-13",
+      "2026-08-31"
+    ],
+    "trading_days": 36,
+    "files": [
+      {
+        "name": "2026-07-13_SCREENER.json",
+        "sha256": "9156698f571c2e03cd648fd8a7b54ad9c7c4e4096ba48bd5b1e427c5a9d4857a"
+      },
+      {
+        "name": "2026-07-14_SCREENER.json",
+        "sha256": "16ac41e46095fbe6e5d4ea1daa5463e933cb4d043b8008146f1dfaefdb86a4f2"
+      },
+      {
+        "name": "2026-07-15_SCREENER.json",
+        "sha256": "11a182f8ddb7cdda353e38fbe743b783a0666f950681da796819e3a5a01e6ae2"
+      },
+      {
+        "name": "2026-07-16_SCREENER.json",
+        "sha256": "62d6cd4586852f53c0426ea091e1161e3028b24f88648b4a02335429befac014"
+      },
+      {
+        "name": "2026-07-17_SCREENER.json",
+        "sha256": "29105f6e8c8efb9a8eca4770f77ee94cf641cb1dc0c5cdfb271cfbb529b3ed46"
+      },
+      {
+        "name": "2026-07-18_SCREENER.json",
+        "sha256": "b8d918163243187c4dc4ded7567a26a82b3df688e5c7d4ca9d53fb9688124f9f"
+      },
+      {
+        "name": "2026-07-19_SCREENER.json",
+        "sha256": "909b7540b38f0bbd5c81ea0115ae37eb4501f9ca955322b351bd1fd20fba78eb"
+      },
+      {
+        "name": "2026-07-20_SCREENER.json",
+        "sha256": "48ddc79b51881763fd5128561e989870d742b2bfd654896768c2e8f00dc63d81"
+      },
+      {
+        "name": "2026-07-21_SCREENER.json",
+        "sha256": "fbaca041b532d5862bda00bf4b73a5ab2f9fdb64f1b62f192ba4449744b594dc"
+      },
+      {
+        "name": "2026-07-22_SCREENER.json",
+        "sha256": "291bde06520206c5782bbf53754c00682eb3d6aab621a75a8356b2a8dd696ee9"
+      },
+      {
+        "name": "2026-07-23_SCREENER.json",
+        "sha256": "5ca7bb6df492a5a38683138688ca03f706c85cd5493fd8aac26d0548c2c85501"
+      },
+      {
+        "name": "2026-07-24_SCREENER.json",
+        "sha256": "a8563bc0d16f6df450709cc19000051fafb1b2f10c4452d6f04f1f7eb9e44c6c"
+      },
+      {
+        "name": "2026-07-25_SCREENER.json",
+        "sha256": "0895a7a0902fec5d95aab35c65bd8e358b75229c390ed74372777380b4c25662"
+      },
+      {
+        "name": "2026-07-26_SCREENER.json",
+        "sha256": "e1aadb6b1180bbcf3213c5eb289566e8573c32b5a24ce28e44fc7bc2784e8c86"
+      },
+      {
+        "name": "2026-07-27_SCREENER.json",
+        "sha256": "917f29055ef6e94982cbbc08d8d2b56ced2934851486a3504d81664aa1a231fb"
+      },
+      {
+        "name": "2026-07-28_SCREENER.json",
+        "sha256": "aabdd1f9939d4de1333db823b6217cd4451e89360e615d4042be2c7c50da0013"
+      },
+      {
+        "name": "2026-07-29_SCREENER.json",
+        "sha256": "6ff6d425d50fb5d8bab8a8ce9226f20d40e4373744400b47f3027094342ce6e5"
+      },
+      {
+        "name": "2026-07-30_SCREENER.json",
+        "sha256": "22e55c9a210c6c808c5203f2d3b05eb351aea7c7745ff1dd073d17d5e2a72e88"
+      },
+      {
+        "name": "2026-07-31_SCREENER.json",
+        "sha256": "14358574de99da7c6945156113ee3080f8f6fe26fa2f0bb2e4b8a44915f55036"
+      },
+      {
+        "name": "2026-08-01_SCREENER.json",
+        "sha256": "01b2e482b5bb45f41bfe59bbdef60cc7bb656b2b1c1fd19b8373e063229fe350"
+      },
+      {
+        "name": "2026-08-02_SCREENER.json",
+        "sha256": "d7912b3df8cfa67473155adc8495258f0d6ed786c3ac7723a4f4a98b49f230a7"
+      },
+      {
+        "name": "2026-08-03_SCREENER.json",
+        "sha256": "b0c844f14fc842a8c2d02ba76039b7d7718dee32f74470aa08163d97a0cbf27d"
+      },
+      {
+        "name": "2026-08-04_SCREENER.json",
+        "sha256": "1da08501bafd6ba796b8bb4eb773a75be1840bc1206a93adcca4901f9ac205d2"
+      },
+      {
+        "name": "2026-08-05_SCREENER.json",
+        "sha256": "307985c228c0f96a490da12c0e5219f9c9bdaa75c8fd110fc10dfdad994b8253"
+      },
+      {
+        "name": "2026-08-06_SCREENER.json",
+        "sha256": "d3ec7510118b612c418dfd125f5564c1e3bd01a127ab39f43e46a21a611ea016"
+      },
+      {
+        "name": "2026-08-07_SCREENER.json",
+        "sha256": "7e2a7163bdc8da71e3c727789ecca73bbdc641109feb8225a0b4906025c15e2b"
+      },
+      {
+        "name": "2026-08-08_SCREENER.json",
+        "sha256": "8e70fe08dd88b8651d6b39b7753b0a3f884601aecbfb7cb9d50092c380c10677"
+      },
+      {
+        "name": "2026-08-09_SCREENER.json",
+        "sha256": "3c66cea25c0f04209e79602d256259b2797fa6bf0dcc378c4c80e3c44105d399"
+      },
+      {
+        "name": "2026-08-10_SCREENER.json",
+        "sha256": "48c8ab254bb797c5dc98ef5cfe3d2d454bbd6d89f040bb7df0ef23e1844ee9a7"
+      },
+      {
+        "name": "2026-08-11_SCREENER.json",
+        "sha256": "1ca6382abe55aebd12e1d238c21c5d9595fe7bc41f7da7e48f15b14fbe20236c"
+      },
+      {
+        "name": "2026-08-12_SCREENER.json",
+        "sha256": "514060165f689888ac12c87f128cd1086d091242c164d6b89f7bfefb883ac020"
+      },
+      {
+        "name": "2026-08-13_SCREENER.json",
+        "sha256": "58cc68d2759718e2b8056eaa9cfc77f988b16d81171fd9978f58e8d5d1bb49f0"
+      },
+      {
+        "name": "2026-08-14_SCREENER.json",
+        "sha256": "cf7071492fdd032320c9cb611b70b1f9e183a62678c82f0887652b50d9313484"
+      },
+      {
+        "name": "2026-08-15_SCREENER.json",
+        "sha256": "52dc495f938e00f5a3c8f75c3063cade74f4dae21c13816914abadbd30a77e8e"
+      },
+      {
+        "name": "2026-08-16_SCREENER.json",
+        "sha256": "ada613c36b8f9d6a29d84c5c95c985343822ca965ae961af2b65760eeafcda81"
+      },
+      {
+        "name": "2026-08-17_SCREENER.json",
+        "sha256": "2f9be204dd1f495ef934c79d0ea608eb40d911cc80d1c990fe858d10b62be264"
+      },
+      {
+        "name": "2026-08-18_SCREENER.json",
+        "sha256": "080bbb10786209b99a679dbeee1eec118134f4f173ed6913ea67dfb3909b0ce7"
+      },
+      {
+        "name": "2026-08-19_SCREENER.json",
+        "sha256": "b4e5adf3e05916b9e8d45182caa61807c79080fc358b603e3ccf5dadb0612c47"
+      },
+      {
+        "name": "2026-08-20_SCREENER.json",
+        "sha256": "d75af40799f6a3c6d5a98983d163e2bad76176c401f4fd4008fb5c1b4af46882"
+      },
+      {
+        "name": "2026-08-21_SCREENER.json",
+        "sha256": "76dc8f5c1a99c1d666891bf26061f21507c1c13bcaf55007c3ef1525971ef47e"
+      },
+      {
+        "name": "2026-08-22_SCREENER.json",
+        "sha256": "14fb1efb44e67e6733f77d955ab6c41b93b383f59844f70798b3e57ee52c2522"
+      },
+      {
+        "name": "2026-08-23_SCREENER.json",
+        "sha256": "caaa183d86b293aa4b7647fb35eb0057844956b7423ed9577118ee886647872f"
+      },
+      {
+        "name": "2026-08-24_SCREENER.json",
+        "sha256": "20efee110536dad6e30638cbb562a8d27e2d53e8269ad23d63289bc3f9a827ea"
+      },
+      {
+        "name": "2026-08-25_SCREENER.json",
+        "sha256": "a50ef2f110dc9a06fd5caf3c06edd943492e84e77f29b5b7afc90a2979887d3a"
+      },
+      {
+        "name": "2026-08-26_SCREENER.json",
+        "sha256": "1ad67462c19fa244bc4233423ec949934eb7e2446da25d98f9a52075a7b7fc6f"
+      },
+      {
+        "name": "2026-08-27_SCREENER.json",
+        "sha256": "fd54e46400bc88b1e7d972c50ac68ec624bfab2e509177129ffbff119316617c"
+      },
+      {
+        "name": "2026-08-28_SCREENER.json",
+        "sha256": "1c7cec0a760e9b5ef4f3ffe8383968e5145b5a0bda89fbf42e9bea4303077b20"
+      },
+      {
+        "name": "2026-08-29_SCREENER.json",
+        "sha256": "cbb249143571a6761fd706c913b12218ac0f80cd6823ba38ca511f31f6eaf056"
+      },
+      {
+        "name": "2026-08-30_SCREENER.json",
+        "sha256": "8bc4fe9d34289aa31a98fbd9c23b88b669691fcd824487e0582833795dbba3fd"
+      },
+      {
+        "name": "2026-08-31_SCREENER.json",
+        "sha256": "e50005a5b601600f4441bf67ab1bacec81f7681fd427fed5f25d1c6ade897cfc"
+      }
+    ]
+  }
+}

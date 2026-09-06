@@ -958,7 +958,11 @@ class IntlRegimeTracker:
                 # the classifier thinking it had enough samples.  Override to
                 # UNKNOWN so the brain gates trading off instead of consuming
                 # a fallthrough GLOBAL_RISK_ON profile.
-                if _evidence_is_degenerate(evidence):
+                evidence = dict(evidence)
+                is_degen = _evidence_is_degenerate(evidence)
+                evidence["degenerate"] = is_degen
+
+                if is_degen:
                     if regime is not IntlRegime.UNKNOWN:
                         _wnow = time.time()
                         if (_wnow - self._last_degenerate_warn_ts) >= 60.0:
@@ -970,8 +974,6 @@ class IntlRegimeTracker:
                             )
                             self._last_degenerate_warn_ts = _wnow
                     regime = IntlRegime.UNKNOWN
-                    evidence = dict(evidence)
-                    evidence["degenerate"] = True
 
                 profile = default_profile_for(regime)
 

@@ -10,6 +10,8 @@ python-dotenv
 requests
 websockets
 yfinance
+pytz
+anthropic>=1.4.0
 # live dashboard API
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0

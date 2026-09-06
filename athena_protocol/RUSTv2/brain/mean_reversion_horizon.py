@@ -44,12 +44,12 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-TRIGGER_FILE = REPO / "mean_reversion_triggers.jsonl"
-OUT_FILE     = REPO / "mean_reversion_horizon.json"
+from lib.paths import MR_TRIGGERS as TRIGGER_FILE, MR_HORIZON as OUT_FILE
+from lib.journal import read_jsonl
+from lib.state import save_state
 DEFAULT_HORIZONS = [1, 2, 3, 5, 8]
 
 

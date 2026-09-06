@@ -152,6 +152,8 @@ BB_DEDUP_EPS           = 1e-6  # same-to-the-tick prints are treated as no-updat
 # ???????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????
 BB_PERIOD          = 20      # rolling samples for Bollinger mean+stdev
 BB_STD_MULTIPLIER  = 1.5     # band width: mean +/- (BB_STD x std) - grid-search optimized 2026-05-18
+BB_UPPER_OFFSET    = 0.5     # extra std added to the upper band to require a larger spike for puts
+BB_LOWER_OFFSET    = 0.0     # extra std added to the lower band
 EXIT_BAND_TOL      = 1.0     # exit when VIX is within this many std of the mean
                              # (i.e. exit at mean - 1std - "back inside the box")
 STRIKE_OFFSET      = 0       # 0=ATM (rounded to VX-front); +N=N strikes OTM
@@ -449,6 +451,8 @@ class VolSnapshot:
     # Regime-aware BB multiplier ??? updated on every refresh() by the brain.
     # Starts at the static default; the RegimeClassifier may widen it.
     bb_std_multiplier: float = BB_STD_MULTIPLIER
+    bb_upper_offset: float = BB_UPPER_OFFSET
+    bb_lower_offset: float = BB_LOWER_OFFSET
 
     @property
     def vix_mean(self) -> float:
@@ -479,14 +483,16 @@ class VolSnapshot:
         """Upper Bollinger band ??? uses regime-aware multiplier. Touches/breaks here -> fade with PUTS."""
         if self.vix_stdev <= 0:
             return self.vix_mean
-        return self.vix_mean + self.bb_std_multiplier * self.vix_stdev
+        eff_mult = self.bb_std_multiplier + self.bb_upper_offset
+        return self.vix_mean + eff_mult * self.vix_stdev
 
     @property
     def bb_lower(self) -> float:
         """Lower Bollinger band ??? uses regime-aware multiplier. Touches/breaks here -> fade with CALLS."""
         if self.vix_stdev <= 0:
             return self.vix_mean
-        return max(0.0, self.vix_mean - self.bb_std_multiplier * self.vix_stdev)
+        eff_mult = self.bb_std_multiplier + self.bb_lower_offset
+        return max(0.0, self.vix_mean - eff_mult * self.vix_stdev)
 
     @property
     def box_state(self) -> str:
@@ -1130,11 +1136,13 @@ class VixMeanRevertBrain:
             print(f"  Trans fcst:  {_tf.current_local}->{_tf.candidate_local:<14} "
                   f"p={_tf.probability:.0%} eta={_tf.eta_minutes:.0f}min"
                   f"{_apply_tag}{_stale_tag}")
-        print(f"  BB_STD:      {s.bb_std_multiplier:.1f}??  (dynamic ??? regime-adjusted)")
+        eff_upper = s.bb_std_multiplier + s.bb_upper_offset
+        eff_lower = s.bb_std_multiplier + s.bb_lower_offset
+        print(f"  BB_STD:      {s.bb_std_multiplier:.1f}?? (base)  Upper:{eff_upper:.1f}?? Lower:{eff_lower:.1f}??")
         print(f"  VIX spot:    {s.vix_spot:7.2f}   z={z:+.2f}")
-        print(f"  Box upper:   {s.bb_upper:7.2f}   ({s.bb_std_multiplier:.1f}?? above mean)")
+        print(f"  Box upper:   {s.bb_upper:7.2f}   ({eff_upper:.1f}?? above mean)")
         print(f"  Box mean:    {s.vix_mean:7.2f}   (rolling {BB_PERIOD}-sample)")
-        print(f"  Box lower:   {s.bb_lower:7.2f}   ({s.bb_std_multiplier:.1f}?? below mean)")
+        print(f"  Box lower:   {s.bb_lower:7.2f}   ({eff_lower:.1f}?? below mean)")
         print(f"  State:       [{state_tag}]")
         print(f"  VVIX:        {s.vvix:7.2f}")
         print(f"  VIX3M:       {s.vix3m:7.2f}   contango={c:+.2f} [{c_tag}]")
@@ -1148,14 +1156,16 @@ class VixMeanRevertBrain:
         print(f"  Buffer:      {len(s.vix_buffer)}/{VIX_BUFFER_LEN} samples")
         print(f"  Target exp:  {self.target_expiry or 'unresolved'}")
         if self.hypo_positions:
-            print(f"  WATCH-MODE positions ({len(self.hypo_positions)} open):")
+            mode_str = "LIVE" if ENABLE_TRADING else "WATCH-MODE"
+            print(f"  {mode_str} positions ({len(self.hypo_positions)} open):")
             for p in self.hypo_positions:
                 age_min = (time.time() - p.entry_time) / 60.0
                 print(f"    {p.side:4s} {p.expiry} @{p.strike:5.1f} | entered VIX {p.entry_vix:.2f} (z{p.entry_zscore:+.2f}) | held {age_min:.1f}m")
         if self.completed_hypo:
             n = len(self.completed_hypo)
             wins = sum(1 for p in self.completed_hypo if p.get('pnl_vix', 0) > 0)
-            print(f"  WATCH-MODE session: {n} round-trips, {wins} would-have-won (VIX-direction basis)")
+            mode_str = "LIVE" if ENABLE_TRADING else "WATCH-MODE"
+            print(f"  {mode_str} session: {n} round-trips, {wins} would-have-won (VIX-direction basis)")
         print(f"  Trading:     {'ENABLED' if ENABLE_TRADING else 'DISABLED (WATCH MODE - observing signals only)'}")
         print(f"{'='*78}\n")
 
@@ -1501,13 +1511,22 @@ class VixMeanRevertBrain:
                 now = time.time()
 
                 # ??? 1) Manage / yield open equity positions ??????????????????????????????????????????
-                yield_to_vix = bool(self.hypo_positions) or self._vix_is_signalling()
+                # Only yield to VIX when it is actually executing live orders.
+                # Paper hypo_positions must not interrupt equity in watch mode.
+                yield_to_vix = ENABLE_TRADING and (bool(self.hypo_positions) or self._vix_is_signalling())
                 for pos in list(self.equity_positions):
                     if yield_to_vix:
                         self._close_equity_position(pos, "yielding slot to VIX")
                         continue
                     stats = self._scanner_symbol(pos.symbol) or {}
                     z = stats.get("z")
+                    # Scanner buffer still warming (or just re-warmed after a gap):
+                    # its z is 0.0 by construction, and 0.0 >= EQUITY_EXIT_Z would
+                    # force-close the book. Treat it as no reading at all; the
+                    # time-stop below is still active. Defaults True for older
+                    # scanner builds that do not publish "warm".
+                    if not stats.get("warm", True):
+                        z = None
                     held_min = (now - pos.entry_time) / 60.0
                     if z is not None and z >= EQUITY_EXIT_Z:
                         self._close_equity_position(pos, f"reverted z={z:+.2f} >= {EQUITY_EXIT_Z}")
@@ -1533,7 +1552,9 @@ class VixMeanRevertBrain:
                           f"minConf={_fl if _fl is not None else '-'}")
 
                 # VIX precedence + shared cash-account risk gates
-                if self.hypo_positions or self._vix_is_signalling():
+                # Same guard as yield_to_vix above: only block equity entries
+                # for live VIX positions, not paper hypo_positions.
+                if ENABLE_TRADING and (self.hypo_positions or self._vix_is_signalling()):
                     continue
                 if self.daily_pnl <= DAILY_LOSS_LIMIT:
                     continue
@@ -1973,6 +1994,8 @@ class VixMeanRevertBrain:
             "bb_upper": round(s.bb_upper, 2),
             "bb_lower": round(s.bb_lower, 2),
             "bb_std_mult": round(s.bb_std_multiplier, 2),
+            "bb_upper_eff": round(s.bb_std_multiplier + s.bb_upper_offset, 2),
+            "bb_lower_eff": round(s.bb_std_multiplier + s.bb_lower_offset, 2),
             "z_score": round(s.vix_zscore, 3),
             "vvix": round(s.vvix, 2),
             "vix3m": round(s.vix3m, 2),
@@ -2584,7 +2607,6 @@ class VixMeanRevertBrain:
             await loop.create_datagram_endpoint(
                 lambda: _Protocol(self),
                 local_addr=(PROFILE_UDP_HOST, PROFILE_UDP_PORT),
-                reuse_port=False,
             )
             print(f"[INTL] listener bound to {PROFILE_UDP_HOST}:{PROFILE_UDP_PORT}")
         except OSError as e:
@@ -2631,7 +2653,6 @@ class VixMeanRevertBrain:
             await loop.create_datagram_endpoint(
                 lambda: _Protocol(self),
                 local_addr=(TRANSITION_UDP_HOST, TRANSITION_UDP_PORT),
-                reuse_port=False,
             )
             print(f"[TRANS] listener bound to {TRANSITION_UDP_HOST}:{TRANSITION_UDP_PORT}")
         except OSError as e:

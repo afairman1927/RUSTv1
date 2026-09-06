@@ -22,14 +22,8 @@ from pathlib import Path
 from typing import Optional
 import zoneinfo
 
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
-_HERE       = Path(__file__).resolve().parent
-RUST_ROOT   = _HERE.parent                        # .../RUSTv2/
-REPORTS_DIR = RUST_ROOT / "reports"
-TRADES_FILE = RUST_ROOT / "vix_trades.json"
-STATE_FILE  = RUST_ROOT / "_vix_brain_state.json"
+from lib.paths import REPORTS_DIR, VIX_TRADES as TRADES_FILE, VIX_BRAIN_STATE as STATE_FILE
+from lib.state import load_state, save_state
 
 # ---------------------------------------------------------------------------
 # Session definitions  (all times as (hour, minute) in US/Eastern)
@@ -76,11 +70,7 @@ def _report_path(session_name: str, report_dt: date) -> Path:
 
 
 def _load_json(path: Path) -> Optional[dict | list]:
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return None
+    return load_state(path, default=None, quiet=True)
 
 
 def _trades_for_session(all_trades: list, session: dict, close_et: datetime) -> list:
@@ -148,9 +138,7 @@ def _build_report(session_name: str, session_trades: list, state: dict, close_et
 
 
 def _write_report(report: dict, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2, default=str)
+    save_state(path, report)
     print(f"[REPORTER] Wrote {path}")
 
 

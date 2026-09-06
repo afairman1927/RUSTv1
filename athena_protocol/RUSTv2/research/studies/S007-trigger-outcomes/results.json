@@ -1,0 +1,1547 @@
+{
+  "study": "S007-trigger-outcomes",
+  "generated_utc": "2026-08-31T06:57:38.856853+00:00",
+  "exploratory": true,
+  "seed": 20260831,
+  "bootstrap_draws": 10000,
+  "emitter": {
+    "trigger_log_written_by": "brain/mean_reversion_screener.py:956 (_append_jsonl(TRIGGER_FILE, ...))",
+    "architecture": "bar-based: z/mean/std computed from numpy arrays of DAILY closes; daily history refreshed every 6h (line 901); live quotes polled on --interval, default 300s, floored at 60s (lines 980, 994)",
+    "not_written_by": "antigravity_scanner.py",
+    "tick_buffer_in_path": false
+  },
+  "bar_definition": {
+    "bar": "one trading day",
+    "evidence": "brain/mean_reversion_screener.py:318 barSizeSetting='1 day', BAR_DURATION='2 Y', useRTH=True, whatToShow=ADJUSTED_LAST",
+    "corroboration": "expected_revert_bars takes half-integer values (np.median of integer bar counts)"
+  },
+  "coverage": {
+    "screener_files": 50,
+    "panel_calendar_days": 50,
+    "panel_first": "2026-07-13",
+    "panel_last": "2026-08-31",
+    "panel_trading_days": 36,
+    "trading_first": "2026-07-13",
+    "trading_last": "2026-08-31",
+    "symbols_in_panel": 77,
+    "trigger_records_total": 3829,
+    "trigger_unparseable": 0,
+    "journal_records": 250,
+    "to_TRIGGER_records": 1197,
+    "to_TRIGGER_symbols": 76,
+    "dedup_symbol_date_pairs": 367,
+    "regimes_present": [
+      "RISK_OFF",
+      "RISK_ON",
+      "STRESS"
+    ],
+    "school_tape_usable": false,
+    "school_tape_reason": "School/tape/*.jsonl carries a VIX/VVIX/vx_front series only. Keys are {ts,t,vix,upper,lower,mean,z,regime,vvix,vx_front,bb_period,bb_std_mult,cooldown_sec,sig_z} (day) / {...,contango,in_window,has_position} (overnight). There is no symbol field and no equity price, so it cannot be joined to a 77-symbol equity trigger log at any frequency."
+  },
+  "qc_measurement_error": {
+    "note": "Both estimates measure noise in the panel's `last_price` field. The true Sat->Sun price change is exactly zero (market shut); the m20 identity is exact by construction of a 20-period mean.",
+    "weekend_satsun": {
+      "n": 539,
+      "mean": -0.0098,
+      "median": 0.0,
+      "sd": 1.6601,
+      "p05": -2.0157,
+      "p25": -0.4036,
+      "p75": 0.2987,
+      "p95": 2.0915,
+      "min": -16.9466,
+      "max": 10.7344
+    },
+    "weekend_any": {
+      "n": 1078,
+      "mean": -0.0348,
+      "median": 0.0,
+      "sd": 1.6415,
+      "p05": -2.3201,
+      "p25": -0.5882,
+      "p75": 0.3701,
+      "p95": 2.2171,
+      "min": -16.9466,
+      "max": 10.7344
+    },
+    "weekend_frac_abs_gt_1pct": 0.2783,
+    "m20_identity_residual": {
+      "n": 1232,
+      "mean": -0.0187,
+      "median": 0.0,
+      "sd": 2.5102,
+      "p05": -1.7174,
+      "p25": -0.2049,
+      "p75": 0.2852,
+      "p95": 1.8339,
+      "min": -22.197,
+      "max": 22.568
+    },
+    "sd_per_obs_from_weekend_pct": 1.1739,
+    "sd_per_obs_from_m20_pct": 1.775,
+    "target_price_frozen_across_weekends": "1078/1078",
+    "daily_bar_cache_sound": true
+  },
+  "census": {
+    "raw_records": {
+      "n": 1197,
+      "by_session": {
+        "OFF_HOURS": 292,
+        "OPEN10": 63,
+        "RTH_REST": 822,
+        "WEEKEND": 20
+      }
+    },
+    "dedup": {
+      "n": 367,
+      "by_session": {
+        "OFF_HOURS": 119,
+        "OPEN10": 42,
+        "RTH_REST": 186,
+        "WEEKEND": 20
+      }
+    }
+  },
+  "outcomes": {
+    "H=expected_revert_bars|entry=panel": {
+      "disposition": {
+        "OK": 332,
+        "CENSORED": 35
+      },
+      "all": {
+        "label": "ALL",
+        "n": 332,
+        "n_dates": 30,
+        "n_symbols": 75,
+        "hit_rate": 0.2108,
+        "hit_rate_ci": {
+          "n_obs": 332,
+          "n_dates": 30,
+          "point": 0.2108,
+          "lo": 0.1532,
+          "hi": 0.2674,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "stamped_hit_rate_mean": 0.6384,
+        "ret_pct": {
+          "n": 332,
+          "mean": 0.3944,
+          "median": 0.0339,
+          "sd": 7.6802,
+          "p05": -8.951,
+          "p25": -2.564,
+          "p75": 2.8703,
+          "p95": 11.4395,
+          "min": -25.9573,
+          "max": 54.9424
+        },
+        "net_ret_pct": {
+          "n": 332,
+          "mean": -0.3515,
+          "median": -0.7887,
+          "sd": 7.638,
+          "p05": -9.9649,
+          "p25": -3.5877,
+          "p75": 2.2793,
+          "p95": 10.3144,
+          "min": -26.6131,
+          "max": 50.2962
+        },
+        "net_ret_ci": {
+          "n_obs": 332,
+          "n_dates": 30,
+          "point": -0.3515,
+          "lo": -1.1117,
+          "hi": 0.3443,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "mae_pct": {
+          "n": 332,
+          "mean": -2.6099,
+          "median": -1.9002,
+          "sd": 5.3191,
+          "p05": -10.2062,
+          "p25": -4.5631,
+          "p75": -0.0435,
+          "p95": 4.034,
+          "min": -26.2027,
+          "max": 24.0559
+        },
+        "mfe_pct": {
+          "n": 332,
+          "mean": 3.2211,
+          "median": 2.0897,
+          "sd": 5.0159,
+          "p05": -1.7867,
+          "p25": 0.3523,
+          "p75": 4.5684,
+          "p95": 11.7443,
+          "min": -5.2808,
+          "max": 39.8973
+        },
+        "frac_net_positive": 0.4187,
+        "frac_mae_worse_than_2pct": 0.4849,
+        "frac_mae_worse_than_3pct": 0.3855,
+        "frac_mae_worse_than_5pct": 0.238,
+        "frac_mae_worse_than_10pct": 0.0542,
+        "median_bars_to_hit": 3.0
+      },
+      "entry_contamination": {
+        "note": "positive = the trigger-stamped price sat further into the stretch than the panel close, so measuring from the stamp manufactures reversion",
+        "n": 332,
+        "mean": 0.3069,
+        "median": 0.2109,
+        "sd": 2.1858,
+        "p05": -3.313,
+        "p25": -0.499,
+        "p75": 1.1547,
+        "p95": 3.9587,
+        "min": -10.7355,
+        "max": 11.1481
+      },
+      "calibration": {
+        "n": 332,
+        "pred_net_mean": 6.8673,
+        "realised_net_mean": -0.3515,
+        "optimism_pp": 7.2188,
+        "slope": 0.435,
+        "pearson_r": 0.2692,
+        "r_squared": 0.0725,
+        "quintiles": [
+          {
+            "quintile": 1,
+            "n": 66,
+            "pred_net_mean": 2.033,
+            "realised_net_mean": -0.382,
+            "realised_net_median": -0.978,
+            "hit_rate": 0.3333
+          },
+          {
+            "quintile": 2,
+            "n": 66,
+            "pred_net_mean": 3.948,
+            "realised_net_mean": -2.36,
+            "realised_net_median": -0.956,
+            "hit_rate": 0.1364
+          },
+          {
+            "quintile": 3,
+            "n": 67,
+            "pred_net_mean": 5.802,
+            "realised_net_mean": 0.087,
+            "realised_net_median": -0.659,
+            "hit_rate": 0.2985
+          },
+          {
+            "quintile": 4,
+            "n": 66,
+            "pred_net_mean": 7.959,
+            "realised_net_mean": -2.085,
+            "realised_net_median": -1.322,
+            "hit_rate": 0.1515
+          },
+          {
+            "quintile": 5,
+            "n": 67,
+            "pred_net_mean": 14.495,
+            "realised_net_mean": 2.927,
+            "realised_net_median": -0.371,
+            "hit_rate": 0.1343
+          }
+        ],
+        "interpretation": "slope 1.0 = perfectly calibrated; slope ~0 = the prediction carries no information about the realised move; optimism_pp > 0 = prediction systematically high"
+      },
+      "splits": {
+        "a_rth_vs_outside": {
+          "RTH_0930_1600": {
+            "label": "RTH",
+            "n": 211,
+            "n_dates": 27,
+            "n_symbols": 75,
+            "hit_rate": 0.1896,
+            "hit_rate_ci": {
+              "n_obs": 211,
+              "n_dates": 27,
+              "point": 0.1896,
+              "lo": 0.1171,
+              "hi": 0.2597,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.637,
+            "ret_pct": {
+              "n": 211,
+              "mean": -0.0852,
+              "median": -0.5078,
+              "sd": 6.9177,
+              "p05": -8.6166,
+              "p25": -2.8045,
+              "p75": 2.6674,
+              "p95": 10.2933,
+              "min": -25.9573,
+              "max": 33.0984
+            },
+            "net_ret_pct": {
+              "n": 211,
+              "mean": -0.5782,
+              "median": -0.9167,
+              "sd": 7.0123,
+              "p05": -9.2205,
+              "p25": -3.8139,
+              "p75": 2.2691,
+              "p95": 9.9022,
+              "min": -26.6131,
+              "max": 32.6475
+            },
+            "net_ret_ci": {
+              "n_obs": 211,
+              "n_dates": 27,
+              "point": -0.5782,
+              "lo": -1.2696,
+              "hi": 0.1051,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 211,
+              "mean": -2.6815,
+              "median": -2.04,
+              "sd": 5.4518,
+              "p05": -9.8938,
+              "p25": -4.7418,
+              "p75": -0.0804,
+              "p95": 4.8352,
+              "min": -26.2027,
+              "max": 24.0559
+            },
+            "mfe_pct": {
+              "n": 211,
+              "mean": 2.9827,
+              "median": 2.0366,
+              "sd": 4.401,
+              "p05": -1.8125,
+              "p25": 0.3056,
+              "p75": 4.4516,
+              "p95": 10.9729,
+              "min": -5.2808,
+              "max": 26.4679
+            },
+            "frac_net_positive": 0.3934,
+            "frac_mae_worse_than_2pct": 0.5071,
+            "frac_mae_worse_than_3pct": 0.4028,
+            "frac_mae_worse_than_5pct": 0.2464,
+            "frac_mae_worse_than_10pct": 0.0474,
+            "median_bars_to_hit": 3.0
+          },
+          "OUTSIDE_weekday": {
+            "label": "OFF_HOURS",
+            "n": 106,
+            "n_dates": 28,
+            "n_symbols": 53,
+            "hit_rate": 0.2453,
+            "hit_rate_ci": {
+              "n_obs": 106,
+              "n_dates": 28,
+              "point": 0.2453,
+              "lo": 0.1644,
+              "hi": 0.3333,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.6445,
+            "ret_pct": {
+              "n": 106,
+              "mean": 1.3734,
+              "median": 0.7371,
+              "sd": 9.2793,
+              "p05": -9.3366,
+              "p25": -2.3455,
+              "p75": 3.8417,
+              "p95": 14.2073,
+              "min": -22.9445,
+              "max": 54.9424
+            },
+            "net_ret_pct": {
+              "n": 106,
+              "mean": 0.1204,
+              "median": -0.5813,
+              "sd": 9.0824,
+              "p05": -11.0714,
+              "p25": -3.3059,
+              "p75": 2.6881,
+              "p95": 12.8292,
+              "min": -23.9483,
+              "max": 50.2962
+            },
+            "net_ret_ci": {
+              "n_obs": 106,
+              "n_dates": 28,
+              "point": 0.1204,
+              "lo": -1.4131,
+              "hi": 1.5566,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 106,
+              "mean": -2.5918,
+              "median": -1.7873,
+              "sd": 5.3289,
+              "p05": -11.0257,
+              "p25": -4.6892,
+              "p75": -0.0413,
+              "p95": 2.8991,
+              "min": -23.4454,
+              "max": 15.591
+            },
+            "mfe_pct": {
+              "n": 106,
+              "mean": 3.8516,
+              "median": 2.3461,
+              "sd": 6.2409,
+              "p05": -1.2254,
+              "p25": 0.3636,
+              "p75": 4.6316,
+              "p95": 15.2218,
+              "min": -3.1963,
+              "max": 39.8973
+            },
+            "frac_net_positive": 0.4717,
+            "frac_mae_worse_than_2pct": 0.4717,
+            "frac_mae_worse_than_3pct": 0.3774,
+            "frac_mae_worse_than_5pct": 0.2453,
+            "frac_mae_worse_than_10pct": 0.066,
+            "median_bars_to_hit": 4.0
+          },
+          "WEEKEND": {
+            "label": "WEEKEND",
+            "n": 15,
+            "n_dates": 5,
+            "n_symbols": 14,
+            "hit_rate": 0.2667,
+            "hit_rate_ci": {
+              "n_obs": 15,
+              "n_dates": 5,
+              "point": 0.2667,
+              "lo": 0.0909,
+              "hi": 0.4375,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.6156,
+            "ret_pct": {
+              "n": 15,
+              "mean": 0.2223,
+              "median": 0.3146,
+              "sd": 3.7229,
+              "p05": -5.8612,
+              "p25": -0.1764,
+              "p75": 2.0515,
+              "p95": 4.7523,
+              "min": -10.1882,
+              "max": 6.845
+            },
+            "net_ret_pct": {
+              "n": 15,
+              "mean": -0.4968,
+              "median": -0.5725,
+              "sd": 3.7849,
+              "p05": -6.5998,
+              "p25": -1.0343,
+              "p75": 1.2388,
+              "p95": 4.3518,
+              "min": -11.0068,
+              "max": 6.513
+            },
+            "net_ret_ci": {
+              "n_obs": 15,
+              "n_dates": 5,
+              "point": -0.4968,
+              "lo": -3.3613,
+              "hi": 1.6805,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 15,
+              "mean": -1.7314,
+              "median": -1.1733,
+              "sd": 2.5697,
+              "p05": -5.8612,
+              "p25": -1.8322,
+              "p75": -0.0804,
+              "p95": 0.3498,
+              "min": -10.1882,
+              "max": 0.4233
+            },
+            "mfe_pct": {
+              "n": 15,
+              "mean": 2.1196,
+              "median": 2.2963,
+              "sd": 2.0877,
+              "p05": -1.7498,
+              "p25": 1.2004,
+              "p75": 3.5056,
+              "p95": 4.8151,
+              "min": -1.8073,
+              "max": 5.1015
+            },
+            "frac_net_positive": 0.4,
+            "frac_mae_worse_than_2pct": 0.2667,
+            "frac_mae_worse_than_3pct": 0.2,
+            "frac_mae_worse_than_5pct": 0.0667,
+            "frac_mae_worse_than_10pct": 0.0667,
+            "median_bars_to_hit": 3.5
+          }
+        },
+        "b_open10_vs_rest": {
+          "OPEN_first10min": {
+            "label": "OPEN10",
+            "n": 42,
+            "n_dates": 20,
+            "n_symbols": 33,
+            "hit_rate": 0.0952,
+            "hit_rate_ci": {
+              "n_obs": 42,
+              "n_dates": 20,
+              "point": 0.0952,
+              "lo": 0.0208,
+              "hi": 0.2,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.6616,
+            "ret_pct": {
+              "n": 42,
+              "mean": -0.3483,
+              "median": -0.6079,
+              "sd": 5.7563,
+              "p05": -6.8448,
+              "p25": -2.4826,
+              "p75": 2.162,
+              "p95": 7.4433,
+              "min": -25.9573,
+              "max": 12.4043
+            },
+            "net_ret_pct": {
+              "n": 42,
+              "mean": -1.5905,
+              "median": -1.596,
+              "sd": 5.8927,
+              "p05": -9.5355,
+              "p25": -4.1006,
+              "p75": 1.0194,
+              "p95": 6.1462,
+              "min": -26.6131,
+              "max": 11.7203
+            },
+            "net_ret_ci": {
+              "n_obs": 42,
+              "n_dates": 20,
+              "point": -1.5905,
+              "lo": -3.2453,
+              "hi": 0.1383,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 42,
+              "mean": -2.6143,
+              "median": -2.2592,
+              "sd": 4.8425,
+              "p05": -6.9408,
+              "p25": -4.0452,
+              "p75": -0.6202,
+              "p95": 3.0356,
+              "min": -26.2027,
+              "max": 6.1624
+            },
+            "mfe_pct": {
+              "n": 42,
+              "mean": 2.3401,
+              "median": 1.094,
+              "sd": 3.6313,
+              "p05": -1.4558,
+              "p25": 0.0152,
+              "p75": 4.2084,
+              "p95": 9.0702,
+              "min": -3.3671,
+              "max": 15.6743
+            },
+            "frac_net_positive": 0.3333,
+            "frac_mae_worse_than_2pct": 0.5714,
+            "frac_mae_worse_than_3pct": 0.381,
+            "frac_mae_worse_than_5pct": 0.1667,
+            "frac_mae_worse_than_10pct": 0.0238,
+            "median_bars_to_hit": 1.5
+          },
+          "RTH_rest": {
+            "label": "RTH_REST",
+            "n": 169,
+            "n_dates": 26,
+            "n_symbols": 72,
+            "hit_rate": 0.213,
+            "hit_rate_ci": {
+              "n_obs": 169,
+              "n_dates": 26,
+              "point": 0.213,
+              "lo": 0.1353,
+              "hi": 0.2796,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.6309,
+            "ret_pct": {
+              "n": 169,
+              "mean": -0.0198,
+              "median": -0.5078,
+              "sd": 7.1758,
+              "p05": -8.6631,
+              "p25": -3.0422,
+              "p75": 2.7578,
+              "p95": 10.9837,
+              "min": -25.4024,
+              "max": 33.0984
+            },
+            "net_ret_pct": {
+              "n": 169,
+              "mean": -0.3266,
+              "median": -0.8681,
+              "sd": 7.2418,
+              "p05": -8.9191,
+              "p25": -3.3113,
+              "p75": 2.4043,
+              "p95": 10.4466,
+              "min": -25.963,
+              "max": 32.6475
+            },
+            "net_ret_ci": {
+              "n_obs": 169,
+              "n_dates": 26,
+              "point": -0.3266,
+              "lo": -1.0126,
+              "hi": 0.3036,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 169,
+              "mean": -2.6982,
+              "median": -1.9081,
+              "sd": 5.5928,
+              "p05": -10.1065,
+              "p25": -5.0911,
+              "p75": -0.0,
+              "p95": 4.837,
+              "min": -25.4024,
+              "max": 24.0559
+            },
+            "mfe_pct": {
+              "n": 169,
+              "mean": 3.1424,
+              "median": 2.0946,
+              "sd": 4.5581,
+              "p05": -1.8536,
+              "p25": 0.3691,
+              "p75": 4.6502,
+              "p95": 11.8971,
+              "min": -5.2808,
+              "max": 26.4679
+            },
+            "frac_net_positive": 0.4083,
+            "frac_mae_worse_than_2pct": 0.4911,
+            "frac_mae_worse_than_3pct": 0.4083,
+            "frac_mae_worse_than_5pct": 0.2663,
+            "frac_mae_worse_than_10pct": 0.0533,
+            "median_bars_to_hit": 3.0
+          }
+        },
+        "c_spread_source": {
+          "CS_EST": {
+            "label": "CS_EST",
+            "n": 69,
+            "n_dates": 25,
+            "n_symbols": 40,
+            "hit_rate": 0.2464,
+            "hit_rate_ci": {
+              "n_obs": 69,
+              "n_dates": 25,
+              "point": 0.2464,
+              "lo": 0.1754,
+              "hi": 0.3286,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.6375,
+            "ret_pct": {
+              "n": 69,
+              "mean": -0.0439,
+              "median": 0.3183,
+              "sd": 6.4679,
+              "p05": -10.378,
+              "p25": -2.349,
+              "p75": 3.7019,
+              "p95": 8.5264,
+              "min": -22.9445,
+              "max": 14.803
+            },
+            "net_ret_pct": {
+              "n": 69,
+              "mean": -0.8863,
+              "median": -0.5725,
+              "sd": 6.4651,
+              "p05": -11.2175,
+              "p25": -3.0745,
+              "p75": 2.2795,
+              "p95": 7.5223,
+              "min": -23.9483,
+              "max": 13.6756
+            },
+            "net_ret_ci": {
+              "n_obs": 69,
+              "n_dates": 25,
+              "point": -0.8863,
+              "lo": -2.1494,
+              "hi": 0.3023,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 69,
+              "mean": -2.9609,
+              "median": -2.0132,
+              "sd": 5.302,
+              "p05": -10.9875,
+              "p25": -4.3539,
+              "p75": -0.0435,
+              "p95": 2.4305,
+              "min": -23.4454,
+              "max": 13.0642
+            },
+            "mfe_pct": {
+              "n": 69,
+              "mean": 3.151,
+              "median": 2.6628,
+              "sd": 3.9765,
+              "p05": -1.7745,
+              "p25": 0.7253,
+              "p75": 4.6335,
+              "p95": 8.5011,
+              "min": -3.1963,
+              "max": 24.1995
+            },
+            "frac_net_positive": 0.4493,
+            "frac_mae_worse_than_2pct": 0.5072,
+            "frac_mae_worse_than_3pct": 0.4058,
+            "frac_mae_worse_than_5pct": 0.2319,
+            "frac_mae_worse_than_10pct": 0.087,
+            "median_bars_to_hit": 4
+          },
+          "IB_LIVE": {
+            "label": "IB_LIVE",
+            "n": 263,
+            "n_dates": 27,
+            "n_symbols": 75,
+            "hit_rate": 0.2015,
+            "hit_rate_ci": {
+              "n_obs": 263,
+              "n_dates": 27,
+              "point": 0.2015,
+              "lo": 0.1281,
+              "hi": 0.2686,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.6387,
+            "ret_pct": {
+              "n": 263,
+              "mean": 0.5094,
+              "median": -0.1757,
+              "sd": 7.9637,
+              "p05": -8.3773,
+              "p25": -2.5764,
+              "p75": 2.7602,
+              "p95": 11.4587,
+              "min": -25.9573,
+              "max": 54.9424
+            },
+            "net_ret_pct": {
+              "n": 263,
+              "mean": -0.2111,
+              "median": -0.9167,
+              "sd": 7.9111,
+              "p05": -9.6287,
+              "p25": -3.7877,
+              "p75": 2.2691,
+              "p95": 10.711,
+              "min": -26.6131,
+              "max": 50.2962
+            },
+            "net_ret_ci": {
+              "n_obs": 263,
+              "n_dates": 27,
+              "point": -0.2111,
+              "lo": -1.1173,
+              "hi": 0.6053,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 263,
+              "mean": -2.5179,
+              "median": -1.8526,
+              "sd": 5.3197,
+              "p05": -9.9177,
+              "p25": -4.6055,
+              "p75": -0.0586,
+              "p95": 4.698,
+              "min": -26.2027,
+              "max": 24.0559
+            },
+            "mfe_pct": {
+              "n": 263,
+              "mean": 3.2395,
+              "median": 1.9576,
+              "sd": 5.2545,
+              "p05": -1.7591,
+              "p25": 0.3325,
+              "p75": 4.3766,
+              "p95": 13.0614,
+              "min": -5.2808,
+              "max": 39.8973
+            },
+            "frac_net_positive": 0.4106,
+            "frac_mae_worse_than_2pct": 0.4791,
+            "frac_mae_worse_than_3pct": 0.3802,
+            "frac_mae_worse_than_5pct": 0.2395,
+            "frac_mae_worse_than_10pct": 0.0456,
+            "median_bars_to_hit": 3
+          }
+        },
+        "d_side": {
+          "LONG": {
+            "label": "LONG",
+            "n": 95,
+            "n_dates": 21,
+            "n_symbols": 29,
+            "hit_rate": 0.2947,
+            "hit_rate_ci": {
+              "n_obs": 95,
+              "n_dates": 21,
+              "point": 0.2947,
+              "lo": 0.1959,
+              "hi": 0.3814,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.6464,
+            "ret_pct": {
+              "n": 95,
+              "mean": 2.939,
+              "median": 0.3636,
+              "sd": 9.6226,
+              "p05": -5.8415,
+              "p25": -2.1932,
+              "p75": 5.4695,
+              "p95": 21.4519,
+              "min": -9.253,
+              "max": 54.9424
+            },
+            "net_ret_pct": {
+              "n": 95,
+              "mean": 2.2052,
+              "median": -0.2698,
+              "sd": 9.2586,
+              "p05": -6.4207,
+              "p25": -2.3723,
+              "p75": 4.2069,
+              "p95": 19.1359,
+              "min": -9.3476,
+              "max": 50.2962
+            },
+            "net_ret_ci": {
+              "n_obs": 95,
+              "n_dates": 21,
+              "point": 2.2052,
+              "lo": -0.4049,
+              "hi": 4.3763,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 95,
+              "mean": -1.031,
+              "median": -1.6512,
+              "sd": 5.2095,
+              "p05": -7.9486,
+              "p25": -3.6991,
+              "p75": 0.4173,
+              "p95": 9.1862,
+              "min": -9.9617,
+              "max": 24.0559
+            },
+            "mfe_pct": {
+              "n": 95,
+              "mean": 4.733,
+              "median": 1.908,
+              "sd": 7.5922,
+              "p05": -1.7054,
+              "p25": 0.3114,
+              "p75": 6.2608,
+              "p95": 21.9362,
+              "min": -2.8651,
+              "max": 39.8973
+            },
+            "frac_net_positive": 0.4737,
+            "frac_mae_worse_than_2pct": 0.4526,
+            "frac_mae_worse_than_3pct": 0.3053,
+            "frac_mae_worse_than_5pct": 0.1789,
+            "frac_mae_worse_than_10pct": 0.0,
+            "median_bars_to_hit": 3.5
+          },
+          "SHORT": {
+            "label": "SHORT",
+            "n": 237,
+            "n_dates": 30,
+            "n_symbols": 57,
+            "hit_rate": 0.1772,
+            "hit_rate_ci": {
+              "n_obs": 237,
+              "n_dates": 30,
+              "point": 0.1772,
+              "lo": 0.1255,
+              "hi": 0.2302,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "stamped_hit_rate_mean": 0.6352,
+            "ret_pct": {
+              "n": 237,
+              "mean": -0.6256,
+              "median": -0.2889,
+              "sd": 6.4712,
+              "p05": -10.1962,
+              "p25": -2.8986,
+              "p75": 2.481,
+              "p95": 9.2555,
+              "min": -25.9573,
+              "max": 15.0649
+            },
+            "net_ret_pct": {
+              "n": 237,
+              "mean": -1.3763,
+              "median": -0.9762,
+              "sd": 6.6101,
+              "p05": -11.077,
+              "p25": -3.9794,
+              "p75": 1.9217,
+              "p95": 8.817,
+              "min": -26.6131,
+              "max": 14.889
+            },
+            "net_ret_ci": {
+              "n_obs": 237,
+              "n_dates": 30,
+              "point": -1.3763,
+              "lo": -1.976,
+              "hi": -0.7998,
+              "ci": 0.9,
+              "draws": 10000
+            },
+            "mae_pct": {
+              "n": 237,
+              "mean": -3.2428,
+              "median": -1.978,
+              "sd": 5.2302,
+              "p05": -11.0999,
+              "p25": -5.0911,
+              "p75": -0.0871,
+              "p95": 2.3664,
+              "min": -26.2027,
+              "max": 7.6466
+            },
+            "mfe_pct": {
+              "n": 237,
+              "mean": 2.6151,
+              "median": 2.1929,
+              "sd": 3.2948,
+              "p05": -1.7795,
+              "p25": 0.3691,
+              "p75": 4.3184,
+              "p95": 8.0807,
+              "min": -5.2808,
+              "max": 16.2468
+            },
+            "frac_net_positive": 0.3966,
+            "frac_mae_worse_than_2pct": 0.4979,
+            "frac_mae_worse_than_3pct": 0.4177,
+            "frac_mae_worse_than_5pct": 0.2616,
+            "frac_mae_worse_than_10pct": 0.0759,
+            "median_bars_to_hit": 3.0
+          }
+        }
+      }
+    },
+    "H=expected_revert_bars|entry=record": {
+      "disposition": {
+        "OK": 332,
+        "CENSORED": 35
+      },
+      "all": {
+        "label": "ALL",
+        "n": 332,
+        "n_dates": 30,
+        "n_symbols": 75,
+        "hit_rate": 0.2108,
+        "hit_rate_ci": {
+          "n_obs": 332,
+          "n_dates": 30,
+          "point": 0.2108,
+          "lo": 0.1532,
+          "hi": 0.2674,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "stamped_hit_rate_mean": 0.6384,
+        "ret_pct": {
+          "n": 332,
+          "mean": 0.7087,
+          "median": 0.2228,
+          "sd": 7.7574,
+          "p05": -8.7943,
+          "p25": -2.8197,
+          "p75": 3.7177,
+          "p95": 11.6179,
+          "min": -25.2497,
+          "max": 46.905
+        },
+        "net_ret_pct": {
+          "n": 332,
+          "mean": -0.0372,
+          "median": -0.4103,
+          "sd": 7.7337,
+          "p05": -9.6544,
+          "p25": -3.6412,
+          "p75": 3.0932,
+          "p95": 10.9898,
+          "min": -25.5492,
+          "max": 45.549
+        },
+        "net_ret_ci": {
+          "n_obs": 332,
+          "n_dates": 30,
+          "point": -0.0372,
+          "lo": -0.8133,
+          "hi": 0.6376,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "mae_pct": {
+          "n": 332,
+          "mean": -2.3009,
+          "median": -1.4846,
+          "sd": 5.5234,
+          "p05": -9.9152,
+          "p25": -4.7988,
+          "p75": 0.7655,
+          "p95": 4.4936,
+          "min": -25.2497,
+          "max": 27.2341
+        },
+        "mfe_pct": {
+          "n": 332,
+          "mean": 3.5252,
+          "median": 2.7661,
+          "sd": 5.0919,
+          "p05": -2.4731,
+          "p25": 0.2906,
+          "p75": 5.0459,
+          "p95": 11.9441,
+          "min": -5.2779,
+          "max": 32.9512
+        },
+        "frac_net_positive": 0.4488,
+        "frac_mae_worse_than_2pct": 0.4458,
+        "frac_mae_worse_than_3pct": 0.3765,
+        "frac_mae_worse_than_5pct": 0.2349,
+        "frac_mae_worse_than_10pct": 0.0482,
+        "median_bars_to_hit": 3.0
+      }
+    },
+    "H=half_life_bars|entry=panel": {
+      "disposition": {
+        "OK": 333,
+        "CENSORED": 34
+      },
+      "all": {
+        "label": "ALL",
+        "n": 333,
+        "n_dates": 30,
+        "n_symbols": 75,
+        "hit_rate": 0.1952,
+        "hit_rate_ci": {
+          "n_obs": 333,
+          "n_dates": 30,
+          "point": 0.1952,
+          "lo": 0.1433,
+          "hi": 0.2449,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "stamped_hit_rate_mean": 0.6418,
+        "ret_pct": {
+          "n": 333,
+          "mean": -0.0111,
+          "median": -0.1898,
+          "sd": 7.6849,
+          "p05": -10.1237,
+          "p25": -2.7063,
+          "p75": 2.6303,
+          "p95": 11.8584,
+          "min": -27.4303,
+          "max": 40.3605
+        },
+        "net_ret_pct": {
+          "n": 333,
+          "mean": -0.7546,
+          "median": -1.0205,
+          "sd": 7.6788,
+          "p05": -10.8499,
+          "p25": -3.4291,
+          "p75": 2.1162,
+          "p95": 10.9657,
+          "min": -29.6192,
+          "max": 35.7143
+        },
+        "net_ret_ci": {
+          "n_obs": 333,
+          "n_dates": 30,
+          "point": -0.7546,
+          "lo": -1.6381,
+          "hi": 0.0448,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "mae_pct": {
+          "n": 333,
+          "mean": -2.8246,
+          "median": -1.863,
+          "sd": 5.8513,
+          "p05": -11.2598,
+          "p25": -4.801,
+          "p75": -0.0314,
+          "p95": 3.6911,
+          "min": -31.2934,
+          "max": 24.0559
+        },
+        "mfe_pct": {
+          "n": 333,
+          "mean": 3.0442,
+          "median": 1.8922,
+          "sd": 5.0811,
+          "p05": -1.8073,
+          "p25": 0.2539,
+          "p75": 4.429,
+          "p95": 11.6934,
+          "min": -5.2808,
+          "max": 39.8973
+        },
+        "frac_net_positive": 0.4054,
+        "frac_mae_worse_than_2pct": 0.4865,
+        "frac_mae_worse_than_3pct": 0.3904,
+        "frac_mae_worse_than_5pct": 0.2492,
+        "frac_mae_worse_than_10pct": 0.0721,
+        "median_bars_to_hit": 3
+      }
+    },
+    "H=half_life_bars|entry=record": {
+      "disposition": {
+        "OK": 333,
+        "CENSORED": 34
+      },
+      "all": {
+        "label": "ALL",
+        "n": 333,
+        "n_dates": 30,
+        "n_symbols": 75,
+        "hit_rate": 0.1952,
+        "hit_rate_ci": {
+          "n_obs": 333,
+          "n_dates": 30,
+          "point": 0.1952,
+          "lo": 0.1433,
+          "hi": 0.2449,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "stamped_hit_rate_mean": 0.6418,
+        "ret_pct": {
+          "n": 333,
+          "mean": 0.2857,
+          "median": -0.0805,
+          "sd": 7.8032,
+          "p05": -10.7347,
+          "p25": -2.9478,
+          "p75": 3.5348,
+          "p95": 11.3908,
+          "min": -26.8955,
+          "max": 39.9215
+        },
+        "net_ret_pct": {
+          "n": 333,
+          "mean": -0.4578,
+          "median": -0.8477,
+          "sd": 7.8161,
+          "p05": -11.4692,
+          "p25": -3.5621,
+          "p75": 2.6909,
+          "p95": 10.8313,
+          "min": -27.4335,
+          "max": 38.5655
+        },
+        "net_ret_ci": {
+          "n_obs": 333,
+          "n_dates": 30,
+          "point": -0.4578,
+          "lo": -1.3627,
+          "hi": 0.3236,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "mae_pct": {
+          "n": 333,
+          "mean": -2.5261,
+          "median": -1.5529,
+          "sd": 6.0041,
+          "p05": -11.8485,
+          "p25": -5.0985,
+          "p75": 0.7781,
+          "p95": 4.4918,
+          "min": -26.8955,
+          "max": 27.2341
+        },
+        "mfe_pct": {
+          "n": 333,
+          "mean": 3.3358,
+          "median": 2.575,
+          "sd": 5.188,
+          "p05": -2.6211,
+          "p25": 0.1364,
+          "p75": 5.0086,
+          "p95": 11.9343,
+          "min": -5.3143,
+          "max": 32.9512
+        },
+        "frac_net_positive": 0.4294,
+        "frac_mae_worse_than_2pct": 0.4444,
+        "frac_mae_worse_than_3pct": 0.3814,
+        "frac_mae_worse_than_5pct": 0.2523,
+        "frac_mae_worse_than_10pct": 0.0691,
+        "median_bars_to_hit": 3
+      }
+    }
+  },
+  "verdict": {
+    "verdict": "FAIL",
+    "reason": "mean net -0.3515pp, 90% CI [-1.1117, 0.3443] contains zero or point is not > 0",
+    "rule": "PREREG.md, 'Pre-registered rule'",
+    "primary_cell": "H=expected_revert_bars|entry=panel",
+    "n_dedup_uncensored": 332
+  },
+  "raw_records_uncorrected": {
+    "warning": "per-record, NOT independent; 1 (symbol,date) pair fired up to 22 times. Shown only to demonstrate that de-duplication does not change the picture. No interval is quoted on this cell.",
+    "n": 1049,
+    "hit_rate": 0.2069,
+    "net_ret_mean": -0.0042,
+    "mae_median": -2.04
+  },
+  "supplementary": {
+    "fixed_horizon_5_bars": {
+      "disposition": {
+        "OK": 357,
+        "CENSORED": 10
+      },
+      "n": 357,
+      "hit_rate": 0.1513,
+      "hit_rate_ci": {
+        "n_obs": 357,
+        "n_dates": 31,
+        "point": 0.1513,
+        "lo": 0.1062,
+        "hi": 0.1942,
+        "ci": 0.9,
+        "draws": 10000
+      },
+      "net_ret_ci": {
+        "n_obs": 357,
+        "n_dates": 31,
+        "point": -0.044,
+        "lo": -0.7158,
+        "hi": 0.5935,
+        "ci": 0.9,
+        "draws": 10000
+      },
+      "mae_median": -1.3241,
+      "stamped_hit_rate_mean": 0.64
+    },
+    "fixed_horizon_10_bars": {
+      "disposition": {
+        "OK": 320,
+        "CENSORED": 47
+      },
+      "n": 320,
+      "hit_rate": 0.2656,
+      "hit_rate_ci": {
+        "n_obs": 320,
+        "n_dates": 26,
+        "point": 0.2656,
+        "lo": 0.2035,
+        "hi": 0.3284,
+        "ci": 0.9,
+        "draws": 10000
+      },
+      "net_ret_ci": {
+        "n_obs": 320,
+        "n_dates": 26,
+        "point": -0.27,
+        "lo": -1.2337,
+        "hi": 0.6012,
+        "ci": 0.9,
+        "draws": 10000
+      },
+      "mae_median": -2.0756,
+      "stamped_hit_rate_mean": 0.6401
+    },
+    "fixed_horizon_15_bars": {
+      "disposition": {
+        "OK": 301,
+        "CENSORED": 66
+      },
+      "n": 301,
+      "hit_rate": 0.3522,
+      "hit_rate_ci": {
+        "n_obs": 301,
+        "n_dates": 21,
+        "point": 0.3522,
+        "lo": 0.2931,
+        "hi": 0.4163,
+        "ci": 0.9,
+        "draws": 10000
+      },
+      "net_ret_ci": {
+        "n_obs": 301,
+        "n_dates": 21,
+        "point": -1.2675,
+        "lo": -2.2281,
+        "hi": -0.4246,
+        "ci": 0.9,
+        "draws": 10000
+      },
+      "mae_median": -2.2909,
+      "stamped_hit_rate_mean": 0.6393
+    },
+    "regime_census": {
+      "to_TRIGGER_all_records": {
+        "RISK_ON": 946,
+        "STRESS": 249,
+        "RISK_OFF": 2
+      },
+      "primary_cell_dedup_uncensored": {
+        "RISK_ON": 274,
+        "STRESS": 58
+      },
+      "note": "PREREG's literal sentence - every SCREENER report is tagged RISK_ON - is TRUE (49/49). The inference drawn from it, that this is a single-regime sample, is NOT: the live screener loop tagged 249 of 1,197 to-TRIGGER records STRESS and 2 RISK_OFF. The nightly EOD snapshot never saw those intraday episodes. Erratum in REPORT."
+    },
+    "censoring": {
+      "entry_dates_all": 35,
+      "entry_dates_surviving": 30,
+      "surviving_first": "2026-07-13",
+      "surviving_last": "2026-08-24",
+      "dropped_dates": [
+        "2026-08-14",
+        "2026-08-25",
+        "2026-08-26",
+        "2026-08-28",
+        "2026-08-31"
+      ],
+      "note": "a horizon of H bars needs H trading days of panel after entry, so the uncensored sample is systematically WEIGHTED TO THE EARLY WINDOW. Any drift specific to the late window is invisible here."
+    },
+    "drift_control": {
+      "note": "baseline = mean H-bar signed return for the same symbol and side over every admissible entry day in the panel. excess = realised - baseline. If excess is ~0 the trigger adds nothing beyond being long/short that name in this window.",
+      "baseline_mean_pct": -2.5142,
+      "realised_gross_mean_pct": 0.3944,
+      "excess_over_baseline": {
+        "n": 332,
+        "mean": 2.9085,
+        "median": 2.0581,
+        "sd": 6.5553,
+        "p05": -4.8191,
+        "p25": -0.3005,
+        "p75": 4.8102,
+        "p95": 13.0182,
+        "min": -21.6348,
+        "max": 53.1816
+      },
+      "excess_ci": {
+        "n_obs": 332,
+        "n_dates": 30,
+        "point": 2.9085,
+        "lo": 2.2465,
+        "hi": 3.5423,
+        "ci": 0.9,
+        "draws": 10000
+      },
+      "excess_LONG": {
+        "n_obs": 95,
+        "n_dates": 21,
+        "point": 4.7109,
+        "lo": 2.3183,
+        "hi": 6.8246,
+        "ci": 0.9,
+        "draws": 10000
+      },
+      "excess_SHORT": {
+        "n_obs": 237,
+        "n_dates": 30,
+        "point": 2.1861,
+        "lo": 1.7319,
+        "hi": 2.735,
+        "ci": 0.9,
+        "draws": 10000
+      }
+    },
+    "screener_win_definition_replicated": {
+      "note": "the screener's win = z crosses 0 within EVENT_TIMEOUT=15 bars against a MOVING mean (screener.py:513). The primary cell instead uses the fixed entry-time `target`, which is stricter when the mean drifts toward the price. Both are shown so the gap to the stamped hit_rate cannot be blamed on a definitional mismatch.",
+      "at_record_horizon": {
+        "n": 332,
+        "hit_z_cross_zero": 0.3042,
+        "hit_z_ci": {
+          "n_obs": 332,
+          "n_dates": 30,
+          "point": 0.3042,
+          "lo": 0.254,
+          "hi": 0.3547,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "hit_moving_target": 0.3042,
+        "hit_fixed_target_primary": 0.2108,
+        "stamped_mean": 0.6384
+      },
+      "at_screener_15_bars": {
+        "n": 301,
+        "hit_z_cross_zero": 0.6445,
+        "hit_z_ci": {
+          "n_obs": 301,
+          "n_dates": 21,
+          "point": 0.6445,
+          "lo": 0.585,
+          "hi": 0.7021,
+          "ci": 0.9,
+          "draws": 10000
+        },
+        "hit_moving_target": 0.6445
+      }
+    },
+    "signal_integrity_by_session": {
+      "note": "abs(z) at trigger. The z_entry=2.0 gate makes the lower bound structural; only the shape of the distribution is evidence.",
+      "z_entry_gate": 2.0,
+      "by_session": {
+        "OFF_HOURS": {
+          "n": 292,
+          "min": 2.0,
+          "median": 2.16,
+          "max": 4.1,
+          "n_below_gate": 0
+        },
+        "OPEN10": {
+          "n": 63,
+          "min": 2.0,
+          "median": 2.17,
+          "max": 3.47,
+          "n_below_gate": 0
+        },
+        "RTH_REST": {
+          "n": 822,
+          "min": 2.0,
+          "median": 2.1,
+          "max": 3.52,
+          "n_below_gate": 0
+        },
+        "WEEKEND": {
+          "n": 20,
+          "min": 2.06,
+          "median": 2.22,
+          "max": 3.85,
+          "n_below_gate": 0
+        }
+      },
+      "frozen_tape_hypothesis": "FALSIFIED for off-hours: |z| spans 2.00-4.10, median 2.16, matching RTH (2.00-3.52, median 2.10). No degenerate cluster of near-zero z."
+    },
+    "contrasts": {
+      "OPEN10_minus_RTHrest_net": {
+        "n_a": 42,
+        "n_b": 169,
+        "n_dates": 27,
+        "diff": -1.2639,
+        "lo": -2.9979,
+        "hi": 0.4176,
+        "ci": 0.9,
+        "excludes_zero": false
+      },
+      "OPEN10_minus_RTHrest_hit": {
+        "n_a": 42,
+        "n_b": 169,
+        "n_dates": 27,
+        "diff": -0.1178,
+        "lo": -0.1928,
+        "hi": -0.033,
+        "ci": 0.9,
+        "excludes_zero": true
+      },
+      "RTH_minus_OFFHOURS_net": {
+        "n_a": 211,
+        "n_b": 106,
+        "n_dates": 30,
+        "diff": -0.6985,
+        "lo": -2.1068,
+        "hi": 0.8533,
+        "ci": 0.9,
+        "excludes_zero": false
+      },
+      "CSEST_minus_IBLIVE_net": {
+        "n_a": 69,
+        "n_b": 263,
+        "n_dates": 30,
+        "diff": -0.6752,
+        "lo": -2.1639,
+        "hi": 0.8302,
+        "ci": 0.9,
+        "excludes_zero": false
+      },
+      "LONG_minus_SHORT_net": {
+        "n_a": 95,
+        "n_b": 237,
+        "n_dates": 30,
+        "diff": 3.5815,
+        "lo": 0.7958,
+        "hi": 5.9774,
+        "ci": 0.9,
+        "excludes_zero": true
+      }
+    }
+  },
+  "stamped_hit_rate_provenance": {
+    "computed_in": "brain/mean_reversion_screener.py:583",
+    "expression": "s.hit_rate = round(len(wins) / len(events), 3)",
+    "events_from": "extract_events(), brain/mean_reversion_screener.py:495-527",
+    "win_definition": "z crosses back through 0 within EVENT_TIMEOUT=15 daily bars (line 513); no stop, no adverse-excursion limit",
+    "data": "2 years of the symbol's own daily ADJUSTED_LAST bars, refetched each run",
+    "circular_wrt_journal": false,
+    "why_it_is_still_optimistic": "It is a backtest statistic, not a journal statistic, so it is not circular with mean_reversion_triggers.jsonl. But extract_events() has no loss state either: an event that runs to z=-6 and touches the mean on bar 14 is a WIN with no penalty, and its exit price is taken AT the touch. The stamped hit_rate is therefore P(touch the mean within 15 bars | infinite risk tolerance) - the same blindness as the live state machine, relocated into the backtest.",
+    "per_symbol_not_global": true,
+    "distinct_values_in_log": 54
+  }
+}

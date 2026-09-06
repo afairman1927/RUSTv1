@@ -1,0 +1,17 @@
+{
+  "schema": "athena_trade_reshuffle_v1",
+  "generated_at": "2026-08-30T09:39:58.828716+00:00",
+  "dd_cap_pct": 35.0,
+  "trades": 636,
+  "total_pnl": -1002.6,
+  "observed_max_dd_pct": 10.4,
+  "reshuffles": 500,
+  "with_replacement": false,
+  "dd_p50_pct": 10.04,
+  "dd_p95_pct": 10.31,
+  "dd_worst_pct": 10.64,
+  "observed_dd_luck_percentile": 0.97,
+  "verdict": "ROBUST",
+  "path_luck_warning": false,
+  "source": "/sessions/rcw-01ge62kf7tha99rpzozhxsg3/mnt/athena_protocol/RUSTv2/research/studies/S003-naked-signal-baseline/s003_walk_forward.json"
+}

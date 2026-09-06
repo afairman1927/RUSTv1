@@ -1,0 +1,104 @@
+# ============================================================================
+# Athena Protocol — module-per-container orchestration
+#
+# Architecture:
+#   sniper (Rust)  <-- UDP 25005 --  vix_brain (Python)
+#   vix_brain       <-- UDP 25010 -- intl_regime_tracker (Python, world-markets
+#                                     session-handoff / regime screener)
+#   watchdog        -- monitors process liveness, Telegram alerts only
+#
+# NOTE ON NETWORKING: sniper/src/main.rs binds its UDP socket to 127.0.0.1
+# (loopback), not 0.0.0.0, so it is only reachable from processes sharing its
+# network namespace. Rather than patch the Rust source, the brain/tracker/
+# watchdog containers join the sniper container's network namespace via
+# `network_mode: "service:sniper"` — this reproduces the same localhost
+# behavior they'd have running directly on one host, with zero code changes.
+#
+# IB Gateway itself runs on the HOST (Windows), not in a container, so every
+# service points at host.docker.internal instead of 127.0.0.1 for IB_HOST /
+# IB_GATEWAY_HOST.
+#
+# State/journals/logs are bind-mounted back to the host so they persist
+# across container restarts and stay visible to your existing .bat launchers
+# and dashboards.
+# ============================================================================
+
+services:
+
+  sniper:
+    build:
+      context: ./sniper
+      dockerfile: Dockerfile
+    image: athena-sniper:latest
+    container_name: athena_sniper
+    env_file: .env
+    environment:
+      - IB_GATEWAY_HOST=host.docker.internal
+      - IB_GATEWAY_PORT=4002
+      - BROKER=IBKR
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    stop_grace_period: 10s
+
+  vix_brain:
+    build:
+      context: .
+      dockerfile: Dockerfile.brain
+    image: athena-brain:latest
+    container_name: athena_vix_brain
+    command: ["python", "brain/vix_mean_revert_brain.py"]
+    network_mode: "service:sniper"
+    depends_on:
+      - sniper
+    env_file: .env
+    environment:
+      - IB_HOST=host.docker.internal
+      - IB_CLIENT_ID=128
+      # Bind all interfaces so intl_regime_tracker's profile broadcast reaches
+      # this container even though they're technically separate containers
+      # sharing sniper's netns.
+      - ATHENA_INTL_UDP_HOST=127.0.0.1
+    volumes:
+      - .:/app/host_state   # host RUSTv2/ for journals, state json, logs
+    restart: unless-stopped
+    stop_grace_period: 10s
+
+  intl_regime_tracker:
+    build:
+      context: .
+      dockerfile: Dockerfile.brain
+    image: athena-brain:latest
+    container_name: athena_intl_regime_tracker
+    command: ["python", "-m", "brain.international_regime_tracker"]
+    network_mode: "service:sniper"
+    depends_on:
+      - sniper
+      - vix_brain
+    env_file: .env
+    environment:
+      - IB_HOST=host.docker.internal
+      - INTL_TRACKER_CLIENT_ID=142
+      - ATHENA_INTL_UDP_HOST=127.0.0.1
+    volumes:
+      - .:/app/host_state
+    restart: unless-stopped
+    stop_grace_period: 10s
+
+  watchdog:
+    build:
+      context: .
+      dockerfile: Dockerfile.brain
+    image: athena-brain:latest
+    container_name: athena_watchdog
+    command: ["python", "brain/watchdog.py"]
+    network_mode: "service:sniper"
+    depends_on:
+      - sniper
+      - vix_brain
+      - intl_regime_tracker
+    env_file: .env
+    volumes:
+      - .:/app/host_state
+    restart: unless-stopped
+    stop_grace_period: 10s

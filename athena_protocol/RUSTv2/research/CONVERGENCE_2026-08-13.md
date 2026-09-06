@@ -249,3 +249,73 @@ project that is working, and it is rarer than an edge.
 *Appended to `research/`. Not a study — no `PREREG.md`, no trials, no registry
 row required. Update it when one of the revisit conditions above is met, and
 record the date. Do not rewrite the results above; append.*
+
+---
+
+# APPENDED 2026-08-30 — the standing kill condition has fired
+
+Recorded per this document's own closing instruction ("Update it when one of the
+revisit conditions above is met, and record the date. Do not rewrite the results
+above; append.").
+
+**S003 ran. Verdict KILL.** Pooled OOS Sharpe **−11.605**; net expectancy
+**−$11.27/trade** under 1-tick slippage. Both binding kill conditions met.
+Full record: `studies/S003-naked-signal-baseline/REPORT.md`.
+
+**The one-line finding above is now out of date, and this is how.** It said:
+*"Athena has not yet failed to find an edge. Athena has not yet reached the point
+of honestly testing for one."* Result 1 was classified as **not** a test of the
+edge — stopped upstream by selection. That classification was correct at the
+time and is now superseded. S003 removed the selection and tested the signal
+directly.
+
+**It did not fail out of sample. It failed in sample.** Naked IS Sharpe by fold:
+−11.808, −15.783, −14.336, −14.174, on 431 / 407 / 457 / 409 fitted trades. A
+fixed-width Bollinger fade on VIX loses money on the very data it is fitted to.
+
+This inverts the reading of Result 1. The mean IS **+1.96** was not a real signal
+that the search then degraded — it was **produced by the search**, by taking the
+best of 216 configurations per fold from a family whose unselected member sits at
+−14. Reading A is retired. Reading B holds.
+
+The scoreboard for the four results therefore becomes:
+
+| # | Book | Was | Now |
+|---|---|---|---|
+| 1 | VIX-MR | stopped by selection — edge untested | **edge tested, none found (S003)** |
+| 2 | Spread capture | instrument cannot measure | unchanged |
+| 3 | Equity MR | genuine negative, 80/80 rejected | unchanged |
+| 4 | Sector flow | layer never published | unchanged |
+
+**Two of four books have now returned genuine negatives**, by different methods,
+on different instruments, at different horizons. That is the condition the
+standing kill condition was written to detect.
+
+**What it obliges, in this document's own words:** *"stop adding strategies and
+say so in `REGISTRY.md` — not to open a fifth line."* Recorded in `REGISTRY.md`
+2026-08-30.
+
+**One caveat carried forward honestly.** The kill condition as drafted asked for
+an honest walk-forward *with quote-based fills*. S003 still used Black-Scholes
+model-mid. That gap does not weaken the verdict — model-mid is the **optimistic**
+side of the fill assumption, so quote-based fills can only make this worse. The
+fill question no longer gates the VIX-MR decision. It remains open for any future
+book.
+
+**A second finding, incidental to S003 but material to everything above.**
+`archive_loader` reports **8,123 of 15,611 bars carry proxy VVIX** (VIX × 4.5) and
+**7,835 carry proxy VIX3M** (VIX × 1.05). Every run that armed `max_vvix` or
+`min_term_structure_slope` — including all 1,080 selections on 2026-08-03 — judged
+those two gates against fabricated inputs on roughly half the tape. S003 itself is
+unaffected (both gates off by construction), but Result 1's parameter search was
+partly searching over synthetic inputs. This does not change the verdict; it
+further weakens any residual case for Reading A.
+
+**And the observation this document closed on still holds.** The instrument
+refused, again, to produce a favourable answer it could not justify: the archive
+check fired and was reported before results were produced, the reshuffle's ROBUST
+was reported as meaningless rather than as support, and the one honest objection
+to the verdict — a single inherited band-width parameter — is written into the
+report rather than left for a reader to find. Five opportunities, five refusals.
+
+*Appended 2026-08-30. Do not rewrite; append.*

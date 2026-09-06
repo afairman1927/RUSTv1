@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Athena Command Center</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* ── Design System ──────────────────────────────────────────────────── */
+:root {
+  --bg-0: #020603;  --bg-1: #050a06;  --bg-2: #09120a;  --bg-3: #132415;
+  --bg-card: rgba(9,18,10,0.7);  --bg-card-hover: rgba(19,36,21,0.85);
+  --border: rgba(0,255,65,0.3);  --border-hover: rgba(0,255,65,0.5);
+  --text-0: #e0ffe0;  --text-1: #2fff2f;  --text-2: #1f9f1f;
+  --accent: #00ff41;  --accent-dim: rgba(0,255,65,0.15);
+  --warn: #ffb74d;  --warn-dim: rgba(255,183,77,0.15);
+  --danger: #ef5350;  --danger-dim: rgba(239,83,80,0.15);
+  --blue: #00ff41;  --blue-dim: rgba(0,255,65,0.15);
+  --purple: #1fdf1f;  --purple-dim: rgba(31,223,31,0.15);
+  --glass: saturate(150%) blur(12px);
+  --radius: 8px;  --radius-sm: 4px;
+  --font: 'Inter', -apple-system, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --transition: 0.2s cubic-bezier(.4,0,.2,1);
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family:var(--font); background:var(--bg-0); color:var(--text-0);
+  min-height:100vh; overflow-x:hidden; }
+body::after { content:""; position:fixed; top:0; left:0; width:100vw; height:100vh;
+  background:linear-gradient(transparent 50%, rgba(0,0,0,0.25) 50%); background-size:100% 4px;
+  z-index:9999; pointer-events:none; opacity:0.4; }
+
+/* ── Top bar ────────────────────────────────────────────────────────── */
+.topbar { display:flex; align-items:center; gap:16px; padding:12px 20px;
+  background:var(--bg-1); border-bottom:1px solid var(--border);
+  position:sticky; top:0; z-index:100; backdrop-filter:var(--glass); }
+.topbar h1 { font-size:16px; font-weight:700; letter-spacing:1.5px;
+  color: var(--accent); text-shadow: 0 0 10px rgba(0,255,65,0.6); }
+.topbar .sep { width:1px; height:20px; background:var(--border); }
+.topbar .status-dot { width:8px; height:8px; border-radius:50%;
+  background:var(--accent); box-shadow:0 0 8px var(--accent);
+  animation:pulse 2s infinite; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+.topbar .clock { font-family:var(--mono); font-size:12px; color:var(--text-2); margin-left:auto; }
+.topbar .pnl-strip { font-family:var(--mono); font-size:13px; font-weight:600; }
+
+/* ── Tabs ───────────────────────────────────────────────────────────── */
+.tab-bar { display:flex; gap:2px; padding:0 20px; background:var(--bg-1);
+  border-bottom:1px solid var(--border); overflow-x:auto; }
+.tab-bar button { padding:10px 16px; font:500 12px/1 var(--font);
+  color:var(--text-2); background:none; border:none; cursor:pointer;
+  border-bottom:2px solid transparent; transition:var(--transition);
+  text-transform:uppercase; letter-spacing:0.8px; white-space:nowrap; }
+.tab-bar button:hover { color:var(--text-1); background:var(--bg-2); }
+.tab-bar button.active { color:var(--accent); border-bottom-color:var(--accent); }
+
+/* ── Content area ───────────────────────────────────────────────────── */
+.content { padding:16px 20px; max-width:1600px; margin:0 auto; }
+.tab-panel { display:none; animation:fadeIn 0.3s; }
+.tab-panel.active { display:block; }
+@keyframes fadeIn { from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:none} }
+
+/* ── Cards & Grid ───────────────────────────────────────────────────── */
+.grid { display:grid; gap:12px; }
+.g4 { grid-template-columns:repeat(4,1fr); }
+.g3 { grid-template-columns:repeat(3,1fr); }
+.g2 { grid-template-columns:repeat(2,1fr); }
+.g1 { grid-template-columns:1fr; }
+@media(max-width:1200px) { .g4{grid-template-columns:repeat(2,1fr)} }
+@media(max-width:768px) { .g4,.g3,.g2{grid-template-columns:1fr} }
+
+.card { background:var(--bg-card); border:1px solid var(--border);
+  border-radius:var(--radius); padding:14px 16px;
+  transition:var(--transition); backdrop-filter:var(--glass); }
+.card:hover { border-color:var(--border-hover); background:var(--bg-card-hover); box-shadow: 0 0 15px rgba(0,255,65,0.1); }
+.card .label { font-size:10px; text-transform:uppercase; letter-spacing:1px;
+  color:var(--text-2); font-weight:500; margin-bottom:4px; }
+.card .val { font-family:var(--mono); font-size:22px; font-weight:600;
+  line-height:1.2; text-shadow: 0 0 8px rgba(0,255,65,0.3); }
+.card .val.sm { font-size:15px; }
+.card .sub { font-size:11px; color:var(--text-2); margin-top:3px; }
+
+/* ── Pills ──────────────────────────────────────────────────────────── */
+.pill { display:inline-block; padding:3px 10px; border-radius:12px;
+  font:600 11px/1.4 var(--mono); letter-spacing:0.3px; }
+.pill-ok   { background:var(--accent-dim); color:var(--accent); }
+.pill-warn { background:var(--warn-dim); color:var(--warn); }
+.pill-bad  { background:var(--danger-dim); color:var(--danger); }
+.pill-blue { background:var(--blue-dim); color:var(--blue); }
+.pill-purple { background:var(--purple-dim); color:var(--purple); }
+
+/* ── P&L coloring ───────────────────────────────────────────────────── */
+.pnl-pos { color:var(--accent); }
+.pnl-neg { color:var(--danger); }
+
+/* ── Tables ─────────────────────────────────────────────────────────── */
+.tbl { width:100%; border-collapse:collapse; font-size:12px; font-family:var(--mono); }
+.tbl th { text-align:left; padding:8px 10px; color:var(--text-2); font-weight:500;
+  border-bottom:1px solid var(--border); font-size:10px; text-transform:uppercase;
+  letter-spacing:0.8px; position:sticky; top:0; background:var(--bg-2); }
+.tbl td { padding:7px 10px; border-bottom:1px solid rgba(56,78,110,0.15); }
+.tbl tr:hover td { background:rgba(0,255,65,0.05); }
+
+/* ── Chart canvas ───────────────────────────────────────────────────── */
+.chart-wrap { background:var(--bg-2); border:1px solid var(--border);
+  border-radius:var(--radius); padding:8px; margin:12px 0; }
+canvas { width:100%; height:180px; display:block; }
+
+/* ── Section headers ────────────────────────────────────────────────── */
+.section-hdr { font-size:13px; font-weight:600; color:var(--text-1);
+  margin:18px 0 10px; display:flex; align-items:center; gap:8px; }
+.section-hdr::before { content:''; width:3px; height:14px; border-radius:2px;
+  background:var(--accent); }
+
+/* ── Log viewer ─────────────────────────────────────────────────────── */
+.log-viewer { background:var(--bg-0); border:1px solid var(--border);
+  border-radius:var(--radius-sm); padding:10px; font:12px/1.6 var(--mono);
+  color:var(--text-1); max-height:400px; overflow-y:auto; white-space:pre-wrap;
+  word-break:break-all; }
+
+/* ── Forms ───────────────────────────────────────────────────────────── */
+input, select, textarea { background:var(--bg-0); color:var(--text-0);
+  border:1px solid var(--border); border-radius:var(--radius-sm);
+  padding:7px 10px; font:13px var(--mono); outline:none; transition:var(--transition); }
+input:focus, select:focus, textarea:focus { border-color:var(--accent); }
+.btn { padding:8px 16px; border-radius:var(--radius-sm); font:500 12px var(--font);
+  cursor:pointer; transition:var(--transition); border:1px solid var(--border); }
+.btn-primary { background:var(--accent); color:var(--bg-0); border-color:var(--accent); }
+.btn-primary:hover { filter:brightness(1.15); }
+.btn-danger { background:var(--danger-dim); color:var(--danger); border-color:var(--danger); }
+.btn-ghost { background:transparent; color:var(--text-1); }
+.btn-ghost:hover { background:var(--bg-3); }
+
+/* ── Process grid ───────────────────────────────────────────────────── */
+.proc-card { display:flex; align-items:center; gap:10px; }
+.proc-dot { width:10px; height:10px; border-radius:50%; flex-shrink:0; }
+.proc-dot.up { background:var(--accent); box-shadow:0 0 6px var(--accent); }
+.proc-dot.down { background:var(--danger); box-shadow:0 0 6px var(--danger); }
+.proc-name { font-weight:500; font-size:12px; }
+.proc-meta { font-size:11px; color:var(--text-2); font-family:var(--mono); }
+
+/* ── Toolbar ────────────────────────────────────────────────────────── */
+.toolbar { display:flex; gap:8px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
+.toolbar select, .toolbar input { font-size:12px; padding:5px 8px; }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════════════════════ -->
+<!-- TOP BAR                                                            -->
+<!-- ═══════════════════════════════════════════════════════════════════ -->
+<header class="topbar">
+  <div class="status-dot" id="ws-dot"></div>
+  <h1>ATHENA COMMAND CENTER</h1>
+  <div class="sep"></div>
+  <span id="vix-strip" style="font:600 13px var(--mono)">VIX —</span>
+  <span id="regime-strip" class="pill pill-blue">—</span>
+  <span id="intl-strip" class="pill pill-purple">—</span>
+  <div class="sep"></div>
+  <span class="pnl-strip" id="pnl-strip">P&L —</span>
+  <span class="clock" id="clock"></span>
+</header>
+
+<!-- ═══════════════════════════════════════════════════════════════════ -->
+<!-- TAB BAR                                                            -->
+<!-- ═══════════════════════════════════════════════════════════════════ -->
+<nav class="tab-bar" id="tab-bar">
+  <button class="active" data-tab="mission">Mission Control</button>
+  <button data-tab="pnl">P&L Center</button>
+  <button data-tab="journal">Trade Journal</button>
+  <button data-tab="regime">Regime Observatory</button>
+  <button data-tab="processes">Process Health</button>
+  <button data-tab="operator">Operator Console</button>
+</nav>
+
+<!-- ═══════════════════════════════════════════════════════════════════ -->
+<!-- TAB PANELS                                                         -->
+<!-- ═══════════════════════════════════════════════════════════════════ -->
+<main class="content">
+
+<!-- ── MISSION CONTROL ──────────────────────────────────────────────── -->
+<div class="tab-panel active" id="panel-mission">
+  <div class="grid g4" id="mc-cards">
+    <div class="card"><div class="label">VIX Spot</div><div class="val" id="mc-vix">—</div><div class="sub" id="mc-vix-sub"></div></div>
+    <div class="card"><div class="label">Z-Score</div><div class="val" id="mc-z">—</div><div class="sub" id="mc-z-sub"></div></div>
+    <div class="card"><div class="label">BB Mean</div><div class="val" id="mc-mean">—</div></div>
+    <div class="card"><div class="label">BB Std</div><div class="val" id="mc-std">—</div></div>
+    <div class="card"><div class="label">BB Upper</div><div class="val sm" id="mc-upper">—</div></div>
+    <div class="card"><div class="label">BB Lower</div><div class="val sm" id="mc-lower">—</div></div>
+    <div class="card"><div class="label">VVIX</div><div class="val sm" id="mc-vvix">—</div></div>
+    <div class="card"><div class="label">SPY</div><div class="val sm" id="mc-spy">—</div></div>
+  </div>
+  <div class="section-hdr">VIX & Bollinger Band Channel</div>
+  <div class="chart-wrap"><canvas id="bb-chart"></canvas></div>
+  <div class="grid g2" style="margin-top:12px">
+    <div>
+      <div class="section-hdr">Regime Status</div>
+      <div class="grid g2" id="mc-regime-cards">
+        <div class="card"><div class="label">Local VIX</div><div id="mc-regime" class="pill pill-blue" style="margin-top:4px">—</div></div>
+        <div class="card"><div class="label">International</div><div id="mc-intl" class="pill pill-purple" style="margin-top:4px">—</div></div>
+      </div>
+    </div>
+    <div>
+      <div class="section-hdr">Process Health</div>
+      <div class="grid g2" id="mc-procs"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ── P&L CENTER ───────────────────────────────────────────────────── -->
+<div class="tab-panel" id="panel-pnl">
+  <div class="grid g4" id="pnl-summary-cards">
+    <div class="card"><div class="label">Today P&L</div><div class="val" id="pnl-today">—</div></div>
+    <div class="card"><div class="label">Total P&L</div><div class="val" id="pnl-total">—</div></div>
+    <div class="card"><div class="label">Total Trades</div><div class="val sm" id="pnl-count">—</div></div>
+    <div class="card"><div class="label">Win Rate</div><div class="val sm" id="pnl-winrate">—</div></div>
+  </div>
+  <div class="toolbar" style="margin-top:16px">
+    <select id="pnl-period" onchange="loadPnl()">
+      <option value="daily">Daily</option>
+      <option value="weekly">Weekly</option>
+      <option value="month">Monthly</option>
+    </select>
+  </div>
+  <div class="card" style="margin-top:8px; overflow-x:auto">
+    <table class="tbl" id="pnl-table"><thead><tr><th>Period</th><th>P&L</th></tr></thead><tbody></tbody></table>
+  </div>
+</div>
+
+<!-- ── TRADE JOURNAL ────────────────────────────────────────────────── -->
+<div class="tab-panel" id="panel-journal">
+  <div class="toolbar">
+    <select id="journal-book" onchange="loadJournal()">
+      <option value="mean_reversion_triggers">MR Triggers</option>
+      <option value="mean_reversion_journal">MR Journal</option>
+      <option value="spread_capture">Spread Capture</option>
+      <option value="universe_selection">Universe Selection</option>
+      <option value="vix_playbook_signals">VIX Playbook</option>
+    </select>
+    <input type="number" id="journal-n" value="50" min="1" max="500" style="width:70px" onchange="loadJournal()">
+    <span style="font-size:11px;color:var(--text-2)">records</span>
+  </div>
+  <div class="card" style="overflow-x:auto; max-height:600px; overflow-y:auto">
+    <table class="tbl" id="journal-table"><thead id="journal-thead"></thead><tbody id="journal-tbody"></tbody></table>
+  </div>
+</div>
+
+<!-- ── REGIME OBSERVATORY ───────────────────────────────────────────── -->
+<div class="tab-panel" id="panel-regime">
+  <div class="grid g2">
+    <div class="card"><div class="label">Local VIX Regime</div>
+      <div class="val sm" id="reg-local" style="margin-top:6px">—</div>
+      <div class="sub" id="reg-local-sub"></div></div>
+    <div class="card"><div class="label">International Regime</div>
+      <div class="val sm" id="reg-intl" style="margin-top:6px">—</div>
+      <div class="sub" id="reg-intl-label"></div></div>
+  </div>
+  <div class="section-hdr" style="margin-top:16px">International Profile</div>
+  <div class="card" id="reg-profile" style="font-family:var(--mono);font-size:12px;white-space:pre-wrap;color:var(--text-1)">Loading...</div>
+  <div class="section-hdr">Evidence (Cross-Asset Reads)</div>
+  <div class="card" id="reg-evidence" style="overflow-x:auto">
+    <table class="tbl" id="reg-evidence-tbl"><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody></tbody></table>
+  </div>
+</div>
+
+<!-- ── PROCESS HEALTH ───────────────────────────────────────────────── -->
+<div class="tab-panel" id="panel-processes">
+  <div class="section-hdr">Running Processes</div>
+  <div class="grid g3" id="proc-grid"></div>
+  <div class="section-hdr" style="margin-top:20px">Log Viewer</div>
+  <div class="toolbar">
+    <select id="log-select" onchange="loadLogs()">
+      <option value="vix_brain_log">VIX Brain Log</option>
+      <option value="vix_brain_err">VIX Brain Errors</option>
+      <option value="intl_tracker_err">Intl Tracker Errors</option>
+      <option value="overnight_gap_log">Overnight Gap Log</option>
+      <option value="watchdog_log">Watchdog Log</option>
+      <option value="watchdog_err">Watchdog Errors</option>
+      <option value="mr_screener_log">MR Screener Log</option>
+      <option value="antigravity_log">Antigravity Log</option>
+      <option value="antigravity_err">Antigravity Errors</option>
+      <option value="athena_learn_log">Athena Learn Log</option>
+    </select>
+    <input type="number" id="log-lines" value="50" min="10" max="500" style="width:70px" onchange="loadLogs()">
+    <button class="btn btn-ghost" onclick="loadLogs()">↻ Refresh</button>
+  </div>
+  <div class="log-viewer" id="log-content">Select a log file above...</div>
+</div>
+
+<!-- ── OPERATOR CONSOLE ─────────────────────────────────────────────── -->
+<div class="tab-panel" id="panel-operator">
+  <div class="grid g2">
+    <div>
+      <div class="section-hdr">Parameter Overrides</div>
+      <div class="card" id="op-overrides" style="font-family:var(--mono);font-size:12px;white-space:pre-wrap;color:var(--text-1)">Loading...</div>
+    </div>
+    <div>
+      <div class="section-hdr">Freeze Controls</div>
+      <div class="card">
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px">
+          <button class="btn btn-primary" onclick="toggleFreeze(true)">🔒 Freeze Params</button>
+          <button class="btn btn-ghost" onclick="toggleFreeze(false)">🔓 Unfreeze</button>
+        </div>
+        <div id="freeze-status" class="sub">Status: unknown</div>
+      </div>
+      <div class="section-hdr" style="margin-top:16px">Manual Watchlist</div>
+      <div class="card">
+        <div id="op-watchlist" style="font-family:var(--mono);font-size:12px;color:var(--text-1);margin-bottom:8px">Loading...</div>
+        <div style="display:flex;gap:8px">
+          <input type="text" id="wl-input" placeholder="AAPL, TSLA, ..." style="flex:1">
+          <button class="btn btn-primary" onclick="updateWatchlist()">Update</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="section-hdr" style="margin-top:16px">Recent Trades</div>
+  <div class="card" style="overflow-x:auto">
+    <table class="tbl" id="op-trades-tbl"><thead><tr>
+      <th>Time</th><th>Side</th><th>Strike</th><th>Premium</th><th>P&L</th><th>Regime</th>
+    </tr></thead><tbody id="op-trades-tbody"></tbody></table>
+  </div>
+</div>
+
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════ -->
+<!-- JAVASCRIPT                                                         -->
+<!-- ═══════════════════════════════════════════════════════════════════ -->
+<script>
+const API = location.origin;
+let ws = null;
+let state = {};
+
+// ── Tab switching ──────────────────────────────────────────────────
+document.querySelectorAll('.tab-bar button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-bar button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
+    // Lazy-load tab data
+    if (btn.dataset.tab === 'pnl') loadPnl();
+    if (btn.dataset.tab === 'journal') loadJournal();
+    if (btn.dataset.tab === 'processes') loadLogs();
+  });
+});
+
+// ── Clock ──────────────────────────────────────────────────────────
+setInterval(() => {
+  const now = new Date();
+  document.getElementById('clock').textContent =
+    now.toLocaleTimeString('en-US', {hour12:false, timeZone:'America/New_York'}) + ' ET';
+}, 1000);
+
+// ── WebSocket ──────────────────────────────────────────────────────
+function connectWS() {
+  ws = new WebSocket(`ws://${location.host}/ws/live`);
+  ws.onmessage = e => {
+    const d = JSON.parse(e.data);
+    state.brain = d.brain || {};
+    state.regime = d.regime || {};
+    state.vix_history = d.vix_history || [];
+    updateMissionControl();
+  };
+  ws.onclose = () => {
+    document.getElementById('ws-dot').style.background = 'var(--danger)';
+    setTimeout(connectWS, 3000);
+  };
+  ws.onopen = () => {
+    document.getElementById('ws-dot').style.background = 'var(--accent)';
+  };
+}
+
+// ── Full state poll (supplements WS) ──────────────────────────────
+async function pollAllState() {
+  try {
+    const r = await fetch(API + '/api/live/all-state');
+    const d = await r.json();
+    Object.assign(state, d);
+    updateMissionControl();
+    updateProcesses();
+    updateOperator();
+  } catch(e) { console.warn('poll failed:', e); }
+}
+
+// ── Mission Control updates ───────────────────────────────────────
+function updateMissionControl() {
+  const b = state.brain || {};
+  const set = (id, v) => { const el = document.getElementById(id); if(el) el.textContent = v ?? '—'; };
+  const num = (v, d=2) => v != null ? Number(v).toFixed(d) : '—';
+
+  set('mc-vix', num(b.vix)); set('mc-z', num(b.z_score));
+  set('mc-mean', num(b.bb_mean)); set('mc-std', num(b.bb_std, 3));
+  set('mc-upper', num(b.bb_upper)); set('mc-lower', num(b.bb_lower));
+  set('mc-vvix', num(b.vvix)); set('mc-spy', num(b.spy_price));
+
+  // Z-score coloring
+  const zEl = document.getElementById('mc-z');
+  if (b.z_score != null) {
+    const z = Math.abs(b.z_score);
+    zEl.style.color = z > 2 ? 'var(--danger)' : z > 1 ? 'var(--warn)' : 'var(--accent)';
+  }
+
+  // Top bar strip
+  set('vix-strip', `VIX ${num(b.vix)}`);
+
+  // Regime pills
+  const regimePill = (regime) => {
+    if (!regime) return ['—', 'pill-blue'];
+    const r = regime.toUpperCase();
+    if (r.includes('STRESS') || r.includes('BACKWARDATION')) return [regime, 'pill-bad'];
+    if (r.includes('RISK_OFF') || r.includes('DECOUPLE') || r.includes('USD_STRESS')) return [regime, 'pill-warn'];
+    return [regime, 'pill-ok'];
+  };
+  const [rText, rCls] = regimePill(b.regime);
+  const rEl = document.getElementById('mc-regime');
+  rEl.textContent = rText; rEl.className = 'pill ' + rCls;
+  const rsEl = document.getElementById('regime-strip');
+  rsEl.textContent = rText; rsEl.className = 'pill ' + rCls;
+
+  const intl = state.regime || {};
+  const [iText, iCls] = regimePill(intl.regime);
+  const iEl = document.getElementById('mc-intl');
+  iEl.textContent = iText; iEl.className = 'pill ' + iCls;
+  const isEl = document.getElementById('intl-strip');
+  isEl.textContent = iText; isEl.className = 'pill ' + iCls;
+
+  // P&L strip
+  const pnl = state.pnl_summary || {};
+  const pnlEl = document.getElementById('pnl-strip');
+  if (pnl.today != null) {
+    const v = pnl.today;
+    pnlEl.textContent = `Today ${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+    pnlEl.className = 'pnl-strip ' + (v >= 0 ? 'pnl-pos' : 'pnl-neg');
+  }
+
+  // Process mini-cards
+  if (state.processes) {
+    const allProcs = ['vix_brain','intl_tracker','sniper','watchdog','vix_overnight_gap',
+                      'regime_trans_detector','session_reporter','antigravity_scanner','mr_screener'];
+    let html = '';
+    allProcs.forEach(name => {
+      const p = state.processes[name];
+      const up = !!p;
+      const label = name.replace(/_/g,' ');
+      html += `<div class="card proc-card">
+        <div class="proc-dot ${up?'up':'down'}"></div>
+        <div><div class="proc-name">${label}</div>
+        <div class="proc-meta">${up ? `PID ${p.pid} · ${p.cpu_pct}% CPU` : 'DOWN'}</div></div>
+      </div>`;
+    });
+    document.getElementById('mc-procs').innerHTML = html;
+  }
+
+  // BB Chart
+  drawBBChart();
+
+  // Regime tab
+  updateRegimeTab();
+}
+
+// ── BB Chart (Canvas) ─────────────────────────────────────────────
+function drawBBChart() {
+  const canvas = document.getElementById('bb-chart');
+  if (!canvas) return;
+  const hist = state.vix_history || [];
+  if (hist.length < 2) return;
+
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  ctx.scale(dpr, dpr);
+  const W = rect.width, H = rect.height;
+
+  const vixVals = hist.map(h => h.vix || h.spot || 0).filter(v => v > 0);
+  const upperVals = hist.map(h => h.upper || 0);
+  const lowerVals = hist.map(h => h.lower || 0);
+  const meanVals = hist.map(h => h.mean || 0);
+
+  const allVals = [...vixVals, ...upperVals, ...lowerVals].filter(v => v > 0);
+  if (allVals.length < 2) return;
+  const minV = Math.min(...allVals) * 0.98;
+  const maxV = Math.max(...allVals) * 1.02;
+  const range = maxV - minV || 1;
+  const n = hist.length;
+
+  const x = i => (i / (n - 1)) * W;
+  const y = v => H - ((v - minV) / range) * H;
+
+  // BB band fill
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) ctx.lineTo(x(i), y(upperVals[i] || minV));
+  for (let i = n - 1; i >= 0; i--) ctx.lineTo(x(i), y(lowerVals[i] || minV));
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(0,255,65,0.08)';
+  ctx.fill();
+
+  // Upper band
+  ctx.beginPath(); ctx.strokeStyle = 'rgba(239,83,80,0.5)'; ctx.lineWidth = 1;
+  for (let i = 0; i < n; i++) { const px = x(i), py = y(upperVals[i]||0); i?ctx.lineTo(px,py):ctx.moveTo(px,py); }
+  ctx.stroke();
+
+  // Lower band
+  ctx.beginPath(); ctx.strokeStyle = 'rgba(0,255,65,0.4)'; ctx.lineWidth = 1;
+  for (let i = 0; i < n; i++) { const px = x(i), py = y(lowerVals[i]||0); i?ctx.lineTo(px,py):ctx.moveTo(px,py); }
+  ctx.stroke();
+
+  // Mean
+  ctx.beginPath(); ctx.strokeStyle = 'rgba(31,223,31,0.2)'; ctx.lineWidth = 1;
+  ctx.setLineDash([4,4]);
+  for (let i = 0; i < n; i++) { const px = x(i), py = y(meanVals[i]||0); i?ctx.lineTo(px,py):ctx.moveTo(px,py); }
+  ctx.stroke(); ctx.setLineDash([]);
+
+  // VIX price line
+  ctx.beginPath(); ctx.strokeStyle = '#00ff41'; ctx.lineWidth = 1.5;
+  for (let i = 0; i < n; i++) { const px = x(i), py = y(vixVals[i]||0); i?ctx.lineTo(px,py):ctx.moveTo(px,py); }
+  ctx.stroke();
+
+  // Current price dot
+  if (vixVals.length > 0) {
+    const lastX = x(n-1), lastY = y(vixVals[vixVals.length-1]);
+    ctx.beginPath(); ctx.arc(lastX, lastY, 3, 0, Math.PI*2);
+    ctx.fillStyle = '#00ff41'; ctx.shadowBlur = 8; ctx.shadowColor = '#00ff41'; ctx.fill(); ctx.shadowBlur = 0;
+  }
+}
+
+// ── P&L tab ───────────────────────────────────────────────────────
+async function loadPnl() {
+  try {
+    const period = document.getElementById('pnl-period').value;
+    const r = await fetch(API + `/api/live/pnl?period=${period}`);
+    const d = await r.json();
+
+    const pnlClass = v => v >= 0 ? 'pnl-pos' : 'pnl-neg';
+    const pnlFmt = v => (v >= 0 ? '+' : '') + v.toFixed(2);
+
+    document.getElementById('pnl-today').innerHTML = `<span class="${pnlClass(state.pnl_summary?.today||0)}">${pnlFmt(state.pnl_summary?.today||0)}</span>`;
+    document.getElementById('pnl-total').innerHTML = `<span class="${pnlClass(d.total_pnl)}">${pnlFmt(d.total_pnl)}</span>`;
+    document.getElementById('pnl-count').textContent = d.trade_count;
+    document.getElementById('pnl-winrate').textContent = (d.win_rate * 100).toFixed(1) + '%';
+
+    const tbody = document.querySelector('#pnl-table tbody');
+    tbody.innerHTML = Object.entries(d.buckets).reverse().map(([k,v]) =>
+      `<tr><td>${k}</td><td class="${pnlClass(v)}">${pnlFmt(v)}</td></tr>`
+    ).join('');
+  } catch(e) { console.warn('pnl load failed:', e); }
+}
+
+// ── Journal tab ───────────────────────────────────────────────────
+async function loadJournal() {
+  try {
+    const book = document.getElementById('journal-book').value;
+    const n = document.getElementById('journal-n').value;
+    const r = await fetch(API + `/api/journals/${book}?last_n=${n}`);
+    const d = await r.json();
+
+    if (d.records.length === 0) {
+      document.getElementById('journal-thead').innerHTML = '<tr><th>No records</th></tr>';
+      document.getElementById('journal-tbody').innerHTML = '';
+      return;
+    }
+
+    // Auto-detect columns from first record
+    const cols = Object.keys(d.records[0]).filter(k => k !== 'schema').slice(0, 12);
+    document.getElementById('journal-thead').innerHTML =
+      '<tr>' + cols.map(c => `<th>${c}</th>`).join('') + '</tr>';
+    document.getElementById('journal-tbody').innerHTML =
+      d.records.reverse().map(rec =>
+        '<tr>' + cols.map(c => {
+          let v = rec[c];
+          if (v && typeof v === 'object') v = JSON.stringify(v).slice(0,60);
+          if (typeof v === 'number') v = Number(v).toFixed(4);
+          return `<td>${v ?? ''}</td>`;
+        }).join('') + '</tr>'
+      ).join('');
+  } catch(e) { console.warn('journal load failed:', e); }
+}
+
+// ── Regime tab ────────────────────────────────────────────────────
+function updateRegimeTab() {
+  const b = state.brain || {};
+  const intl = state.regime || {};
+  document.getElementById('reg-local').textContent = b.regime || '—';
+  document.getElementById('reg-intl').textContent = intl.regime || '—';
+  document.getElementById('reg-intl-label').textContent = intl.regime_label || '';
+
+  const profile = intl.profile;
+  if (profile) {
+    document.getElementById('reg-profile').textContent = JSON.stringify(profile, null, 2);
+  }
+  const evidence = intl.evidence;
+  if (evidence) {
+    const tbody = document.querySelector('#reg-evidence-tbl tbody');
+    tbody.innerHTML = Object.entries(evidence).map(([k,v]) =>
+      `<tr><td>${k}</td><td>${typeof v === 'number' ? v.toFixed(4) : v}</td></tr>`
+    ).join('');
+  }
+}
+
+// ── Processes tab ─────────────────────────────────────────────────
+function updateProcesses() {
+  const procs = state.processes || {};
+  const allProcs = ['vix_brain','intl_tracker','sniper','watchdog','vix_overnight_gap',
+                    'regime_trans_detector','session_reporter','antigravity_scanner','mr_screener'];
+  let html = '';
+  allProcs.forEach(name => {
+    const p = procs[name];
+    const up = !!p;
+    const label = name.replace(/_/g,' ');
+    html += `<div class="card">
+      <div class="proc-card">
+        <div class="proc-dot ${up?'up':'down'}"></div>
+        <div>
+          <div class="proc-name">${label}</div>
+          <div class="proc-meta">${up ? `PID ${p.pid} · ${p.status} · ${p.cpu_pct}% CPU · ${p.mem_pct}% MEM` : 'NOT RUNNING'}</div>
+        </div>
+      </div>
+    </div>`;
+  });
+  document.getElementById('proc-grid').innerHTML = html;
+}
+
+// ── Log viewer ────────────────────────────────────────────────────
+async function loadLogs() {
+  try {
+    const proc = document.getElementById('log-select').value;
+    const lines = document.getElementById('log-lines').value;
+    const r = await fetch(API + `/api/live/logs?process=${proc}&lines=${lines}`);
+    const d = await r.json();
+    document.getElementById('log-content').textContent =
+      d.lines.length ? d.lines.join('\n') : '(empty)';
+    // Auto-scroll to bottom
+    const el = document.getElementById('log-content');
+    el.scrollTop = el.scrollHeight;
+  } catch(e) { document.getElementById('log-content').textContent = 'Error loading logs: ' + e; }
+}
+
+// ── Operator tab ──────────────────────────────────────────────────
+function updateOperator() {
+  const ov = state.overrides || {};
+  document.getElementById('op-overrides').textContent = JSON.stringify(ov, null, 2) || '(no overrides set)';
+
+  const wl = state.watchlist || [];
+  document.getElementById('op-watchlist').textContent = wl.length ? wl.join(', ') : '(empty)';
+
+  // Recent trades
+  const trades = state.recent_trades || [];
+  const tbody = document.getElementById('op-trades-tbody');
+  tbody.innerHTML = trades.reverse().map(t => {
+    const pnl = t.premium_pnl || t.pnl || 0;
+    const ts = t.exit_timestamp || t.entry_timestamp;
+    let timeStr = '';
+    try { timeStr = new Date(ts * 1000).toLocaleString('en-US', {timeZone:'America/New_York', hour12:false}); } catch(e) {}
+    return `<tr>
+      <td>${timeStr}</td>
+      <td>${t.side || ''}</td>
+      <td>${t.strike || ''}</td>
+      <td>${t.premium != null ? Number(t.premium).toFixed(2) : ''}</td>
+      <td class="${pnl >= 0 ? 'pnl-pos' : 'pnl-neg'}">${pnl >= 0 ? '+' : ''}${Number(pnl).toFixed(2)}</td>
+      <td><span class="pill pill-blue" style="font-size:10px">${t.regime || ''}</span></td>
+    </tr>`;
+  }).join('');
+}
+
+// ── Operator controls ─────────────────────────────────────────────
+async function toggleFreeze(freeze) {
+  try {
+    const r = await fetch(API + '/api/operator/freeze', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({freeze})
+    });
+    const d = await r.json();
+    document.getElementById('freeze-status').textContent = `Status: ${d.status}`;
+  } catch(e) { alert('Freeze failed: ' + e); }
+}
+
+async function updateWatchlist() {
+  const input = document.getElementById('wl-input').value;
+  const symbols = input.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+  try {
+    const r = await fetch(API + '/api/operator/watchlist', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({symbols})
+    });
+    const d = await r.json();
+    document.getElementById('op-watchlist').textContent = d.symbols.join(', ');
+    document.getElementById('wl-input').value = '';
+  } catch(e) { alert('Watchlist update failed: ' + e); }
+}
+
+// ── Init ──────────────────────────────────────────────────────────
+connectWS();
+pollAllState();
+setInterval(pollAllState, 5000);
+</script>
+</body>
+</html>

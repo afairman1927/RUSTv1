@@ -1,0 +1,39 @@
+# Build artifacts / VCS
+sniper/target/
+.git/
+.claude/
+.agents/
+School/
+
+# Secrets — NEVER bake into image
+.env
+.env.*
+!.env.*.example
+
+# Logs / runtime state (regenerated at runtime, mount as volumes instead)
+_*.log
+_*.err
+_*.log.prev
+_*.err.prev
+_*.json
+!operator_overrides.json
+!manual_watchlist.json
+!warroom.json
+!intl_regime_profile.json
+*.bak
+*.bak_*
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Docs / misc
+*.md
+*.pdf
+*.png
+*.jpg
+EOD_Snaps/
+_archive_stale/
+_school_archive/
+_backups/
+_launchers_archive/
+reports/

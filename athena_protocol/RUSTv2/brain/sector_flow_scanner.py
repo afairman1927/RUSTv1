@@ -84,7 +84,27 @@ TICKER_VOL_MULT_MIN   = 1.5     # today's volume must be >=1.5x its own 20d avg
 MIN_TICKERS           = 3       # anything less = something is broken
 MAX_TICKERS           = 20      # keep the antigravity buffer manageable
 TURNOVER_MAX          = 0.70    # >70% churn vs yesterday = suspicious
+TURNOVER_MIN_CHANGED  = 5       # ...but ALSO require this many names to actually
+                                # differ. A percentage over a tiny set is a unit
+                                # error, not a measurement: at N=3 the only
+                                # values turnover can take are 0/33/67/100%, so
+                                # rotating two names reads as 67% and rotating
+                                # three reads as 100%. S002's Part A recorded
+                                # six such failures -- 75.0% was literally 3 of
+                                # 4 names and 85.7% was 6 of 7. Requiring an
+                                # absolute count as well leaves the gate at full
+                                # strength for the ~20-name universe it was
+                                # written for, while making it unfireable at
+                                # sizes where it cannot express anything.
+                                # See studies/S002-sector-universe-gates/BLOCKER-gates.md
 PRIOR_FRESH_HOURS     = 48.0    # skip turnover gate if prior >48h old (weekends)
+
+# IB caps historical-data requests at roughly 60 per 10 minutes. The v1 pool
+# (10 names x 3 sectors = 30) sat comfortably under that; the v2 pool would ask
+# for ~75 and trip a pacing violation, which IB answers by stalling the socket
+# rather than erroring cleanly. Cap the fetch and space the requests out.
+MAX_CANDIDATE_FETCH   = 55      # headroom under the ~60/10min ceiling
+HIST_PACE_SEC         = 0.35    # gap between per-ticker historical requests
 
 # ---- Score weights -----------------------------------------------------------
 # 3 components, weights sum to 1.0. Options-flow leading signal deferred.
@@ -97,21 +117,45 @@ SECTOR_ETFS = ["XLK", "XLF", "XLE", "XLV", "XLI", "XLB",
 TOP_N_SECTORS_DEFAULT = 3
 
 # ---- Sector -> curated constituent tickers ----------------------------------
-# v1: ~10 mid/small-cap names per sector, chosen to sit in the affordable
-# price band ($2-$50). Duplicates across sectors (e.g. F in XLI + XLY) are
-# fine; dedup happens at pick time -- first sector wins. Refresh quarterly.
+# v2 (2026-08-30): widened from ~10 to ~23 names per sector. v1's 10-per-sector
+# pool gave only ~30 candidates after picking the top 3 sectors, and the
+# TICKER_VOL_MULT_MIN=1.5 filter cut that to 0-2 survivors on most sessions --
+# below MIN_TICKERS=3, so GATE_UNIVERSE refused to publish on 10 of 16 recorded
+# sessions. Widening the pool restores measurability WITHOUT relaxing any
+# filter threshold, which matters: S002's pre-registration puts threshold
+# recalibration out of scope until its rule is adjudicated.
+# Every added symbol was qualified against IBKR and price-checked into the
+# $2-$500 band on 2026-08-30; 19 of 165 candidates were rejected (10 had no
+# SMART/USD contract, 9 sat outside the band) and are NOT listed here.
+# The v1 list was audited at the same time: GPS, HOLX, IPG and K no longer
+# resolve to a SMART/USD contract (renamed or acquired) and were REMOVED --
+# a dead ticker silently consumes one of the MAX_CANDIDATE_FETCH slots.
+# Duplicates across sectors (e.g. F in XLI + XLY) are fine; dedup happens at
+# pick time -- first sector wins. Refresh quarterly.
+# See studies/S002-sector-universe-gates/BLOCKER-gates.md
 SECTOR_TICKERS = {
-    "XLK":  ["INTC", "AMD", "CSCO", "MU", "HPQ", "DELL", "PLTR", "SNAP", "PATH", "HOOD"],
-    "XLF":  ["SOFI", "SCHW", "COF", "USB", "TFC", "PNC", "ALLY", "SYF", "FITB", "KEY"],
-    "XLE":  ["APA", "DVN", "MPC", "PSX", "VLO", "HAL", "OXY", "BKR", "TRGP", "EQT"],
-    "XLV":  ["PFE", "BMY", "GILD", "HUM", "VTRS", "OGN", "TEVA", "BAX", "SNY", "HOLX"],
-    "XLI":  ["GE",   "F",   "GM",  "DAL", "AAL", "UAL", "LUV", "CSX", "PCAR", "WAB"],
-    "XLB":  ["CF",   "MOS", "FCX", "NUE", "STLD", "CLF", "AA",  "DOW", "IP",   "WLK"],
-    "XLU":  ["EIX",  "PPL", "PCG", "AEE", "CMS", "CNP", "ES",  "ETR", "NRG",  "AES"],
-    "XLP":  ["KHC",  "K",   "SJM", "TSN", "GIS", "HSY", "STZ", "MDLZ", "MO",  "PM"],
-    "XLY":  ["F",    "GM",  "TPR", "GPS", "M",   "ROST", "TJX", "ULTA", "AN", "DHI"],
-    "XLC":  ["T",    "VZ",  "TMUS", "PARA", "WBD", "MTCH", "IPG", "OMC", "LYV", "FOXA"],
-    "XLRE": ["KIM",  "REG", "IRM", "HST", "VTR", "MAA", "ESS", "SLG", "DOC", "BXP"],
+    "XLK": ["INTC", "AMD", "CSCO", "MU", "HPQ", "DELL", "PLTR", "SNAP", "PATH", "HOOD", "WDC", "NTAP",
+             "KEYS", "TER", "SWKS", "QRVO", "ON", "MCHP", "GLW", "ZBRA", "FFIV", "AKAM", "CIEN"],
+    "XLF": ["SOFI", "SCHW", "COF", "USB", "TFC", "PNC", "ALLY", "SYF", "FITB", "KEY", "RF", "HBAN",
+             "CFG", "MTB", "ZION", "NTRS", "STT", "LNC", "PRU", "MET", "AFL", "HIG", "PFG"],
+    "XLE": ["APA", "DVN", "MPC", "PSX", "VLO", "HAL", "OXY", "BKR", "TRGP", "EQT", "SLB", "FANG",
+             "KMI", "OKE", "WMB", "DINO", "PBF", "RRC", "AR", "NOV", "CHRD", "MTDR", "SM"],
+    "XLV": ["PFE", "BMY", "GILD", "HUM", "VTRS", "OGN", "TEVA", "BAX", "SNY", "CVS", "CI", "ELV",
+             "MRK", "ABBV", "AMGN", "BIIB", "MRNA", "ZTS", "DGX", "LH", "UHS", "THC", "HCA", "CAH"],
+    "XLI": ["GE", "F", "GM", "DAL", "AAL", "UAL", "LUV", "CSX", "PCAR", "WAB", "NSC", "UNP", "FDX",
+             "UPS", "EMR", "ETN", "HON", "MMM", "RTX", "GD"],
+    "XLB": ["CF", "MOS", "FCX", "NUE", "STLD", "CLF", "AA", "DOW", "IP", "WLK", "LYB", "EMN", "CE",
+             "ALB", "PPG", "SHW", "VMC", "RS", "ATI", "AVY", "PKG", "BALL"],
+    "XLU": ["EIX", "PPL", "PCG", "AEE", "CMS", "CNP", "ES", "ETR", "NRG", "AES", "DUK", "SO", "D",
+             "EXC", "XEL", "WEC", "DTE", "FE", "AEP", "NI", "LNT", "EVRG", "PNW", "OGE", "SRE"],
+    "XLP": ["KHC", "SJM", "TSN", "GIS", "HSY", "STZ", "MDLZ", "MO", "PM", "KO", "PEP", "PG", "CL",
+             "KMB", "CHD", "CLX", "SYY", "KR", "ADM", "BG", "CAG", "CPB", "HRL", "LW"],
+    "XLY": ["F", "GM", "TPR", "M", "ROST", "TJX", "ULTA", "AN", "DHI", "LEN", "PHM", "BBY", "DKS",
+             "RL", "PVH", "LVS", "MGM", "WYNN", "CCL", "RCL", "NCLH", "YUM", "DRI"],
+    "XLC": ["T", "VZ", "TMUS", "PARA", "WBD", "MTCH", "OMC", "LYV", "FOXA", "DIS", "CMCSA", "CHTR",
+             "TTWO", "NWSA", "NYT", "ZD", "LUMN", "SIRI", "CARG", "YELP", "PINS", "BMBL"],
+    "XLRE": ["KIM", "REG", "IRM", "HST", "VTR", "MAA", "ESS", "SLG", "DOC", "BXP", "O", "SPG", "PLD",
+             "AMT", "CCI", "DLR", "WELL", "PSA", "UDR", "CPT", "FRT", "STAG", "ARE"],
 }
 
 
@@ -165,8 +209,10 @@ def load_ticker_quotes(tickers: list) -> dict:
         if skipped > 0:
             print(f"[QUOTES] {skipped}/{len(tickers)} tickers could not be qualified (delisted/merged) -- skipping")
         result = {}
-        for c in qualified:
+        for _i, c in enumerate(qualified):
             sym = getattr(c, "symbol", "?")
+            if _i:
+                ib.sleep(HIST_PACE_SEC)   # stay under IB historical pacing
             try:
                 hbars = ib.reqHistoricalData(
                     c, endDateTime="", durationStr="20 D",
@@ -275,9 +321,20 @@ def check_universe_turnover(new_universe: list) -> None:
         overlap = len(prev_universe & new_set)
         denom = max(len(prev_universe), len(new_set))
         turnover = 1.0 - (overlap / denom) if denom > 0 else 0.0
+        changed = denom - overlap          # absolute count of names that differ
+        if turnover > TURNOVER_MAX and changed >= TURNOVER_MIN_CHANGED:
+            raise GateFailure(
+                f"universe turnover {turnover:.1%} > {TURNOVER_MAX:.0%} "
+                f"({changed} names changed, >= {TURNOVER_MIN_CHANGED})")
         if turnover > TURNOVER_MAX:
-            raise GateFailure(f"universe turnover {turnover:.1%} > {TURNOVER_MAX:.0%}")
-        print(f"[GATE-TURNOVER] turnover {turnover:.1%} <= {TURNOVER_MAX:.0%} (OK)")
+            # Over the ratio but under the absolute floor: the universe is too
+            # small for the percentage to mean anything. Report, do not fail.
+            print(f"[GATE-TURNOVER] turnover {turnover:.1%} > {TURNOVER_MAX:.0%} but only "
+                  f"{changed} name(s) changed (< {TURNOVER_MIN_CHANGED}) -- "
+                  f"universe too small for the ratio to be meaningful; PASSING")
+            return
+        print(f"[GATE-TURNOVER] turnover {turnover:.1%} <= {TURNOVER_MAX:.0%} "
+              f"({changed} changed) (OK)")
     except GateFailure:
         raise
     except Exception as e:
@@ -377,14 +434,31 @@ def main() -> int:
             marker = "  *" if sym in top_symbols else "   "
             print(f"{marker} {sym:6s}  score={s:+.4f}")
 
-        # Candidate tickers from top sectors, deduped (first sector wins)
+        # Candidate tickers from top sectors, deduped (first sector wins).
+        # Interleaved round-robin across sectors rather than sector-by-sector, so
+        # that if MAX_CANDIDATE_FETCH truncates the list every sector still gets
+        # represented instead of the last sector being starved entirely.
+        per_sector = [[t for t in SECTOR_TICKERS.get(sym, [])] for sym, _ in top_sectors]
         candidates = []
         candidate_sector_map = {}
-        for sym, _ in top_sectors:
-            for t in SECTOR_TICKERS.get(sym, []):
-                if t not in candidate_sector_map:
-                    candidate_sector_map[t] = sym
-                    candidates.append(t)
+        for rank in range(max((len(x) for x in per_sector), default=0)):
+            for (sym, _), lst in zip(top_sectors, per_sector):
+                if rank < len(lst):
+                    t = lst[rank]
+                    if t not in candidate_sector_map:
+                        candidate_sector_map[t] = sym
+                        candidates.append(t)
+        n_before = len(candidates)
+        if n_before > MAX_CANDIDATE_FETCH:
+            dropped = candidates[MAX_CANDIDATE_FETCH:]
+            candidates = candidates[:MAX_CANDIDATE_FETCH]
+            candidate_sector_map = {t: candidate_sector_map[t] for t in candidates}
+            # Never truncate silently: a smaller pool changes what the universe
+            # could have contained, and that has to be visible in the log.
+            print(f"[SECTOR] TRUNCATED {n_before} -> {MAX_CANDIDATE_FETCH} candidates "
+                  f"to stay under IB's historical-data pacing limit "
+                  f"(~60 requests / 10 min). Dropped {len(dropped)}: "
+                  f"{', '.join(dropped[:12])}{' ...' if len(dropped) > 12 else ''}")
         print(f"[SECTOR] {len(candidates)} candidate tickers from top {args.top_n} sectors")
 
         print("[SECTOR] fetching quote+volume data (may take 20-40s)...")

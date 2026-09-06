@@ -12,12 +12,14 @@ import json
 import statistics
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from ib_conn import IB, Index, Stock, ResilientIB, util
+
+from lib.journal import append_jsonl
 
 util.patchAsyncio()
 load_dotenv()
@@ -37,7 +39,41 @@ IB_CLIENT_ID = 9500  # Unique ID for the scanner
 # scanner never comes up with zero symbols to watch.
 TECH_UNIVERSE_FALLBACK = ["SNAP", "SOFI", "PLTR", "HOOD", "RIVN", "PLUG", "CHPT", "RIOT", "MARA", "INTC"]
 DYNAMIC_UNIVERSE_FILE = REPO / "_dynamic_universe.json"
-DYNAMIC_UNIVERSE_MAX_AGE_HOURS = 6.0
+
+# 2026-08-30: a flat hour count is the wrong shape for this file. The writer
+# (sector_flow_scanner.py) runs at 16:30 ET, AFTER the close, and the universe
+# it publishes is meant to steer the NEXT session. Under the old 6h rule that
+# file was already stale by the following 09:30 open (17h) and was never once
+# consumed during RTH -- antigravity silently ran TECH_UNIVERSE_FALLBACK
+# instead. See studies/S002-sector-universe-gates/BLOCKER-gates.md
+#
+# The rule that actually matches the artifact: accept the universe if it was
+# published after the most recently COMPLETED session close. That validates a
+# 16:30 file for the whole of the next session and handles weekends without a
+# special case, while still rejecting a file that skipped a session.
+DYNAMIC_UNIVERSE_MAX_AGE_HOURS = 96.0   # absolute backstop only (clock sanity)
+UNIVERSE_REFRESH_SEC = 300.0            # how often scan_loop re-checks the file
+
+
+def _last_session_close(now: datetime) -> datetime:
+    """Most recent weekday 16:00 ET at or before `now`."""
+    ref = now.replace(hour=16, minute=0, second=0, microsecond=0)
+    if now < ref:
+        ref -= timedelta(days=1)
+    while ref.weekday() >= 5:            # Sat/Sun -> walk back to Friday
+        ref -= timedelta(days=1)
+    return ref
+
+
+def _universe_is_current(ts: datetime, now: datetime) -> bool:
+    """True if `ts` falls after the last completed session close.
+
+    One hour of slack before that close absorbs an early writer or a small
+    clock skew without admitting the session before it.
+    """
+    if (now - ts).total_seconds() / 3600.0 > DYNAMIC_UNIVERSE_MAX_AGE_HOURS:
+        return False
+    return ts >= _last_session_close(now) - timedelta(hours=1)
 
 
 def _load_universe() -> list:
@@ -57,8 +93,9 @@ def _load_universe() -> list:
             age_hours = (datetime.now(ET) - ts).total_seconds() / 3600.0
         except Exception:
             age_hours = 999.0
-        if age_hours > DYNAMIC_UNIVERSE_MAX_AGE_HOURS:
-            print(f"[UNIVERSE] _dynamic_universe.json is {age_hours:.1f}h old (> {DYNAMIC_UNIVERSE_MAX_AGE_HOURS}h); using fallback")
+        if not _universe_is_current(ts, datetime.now(ET)):
+            print(f"[UNIVERSE] _dynamic_universe.json is {age_hours:.1f}h old and predates the "
+                  f"last session close; using fallback")
             return list(TECH_UNIVERSE_FALLBACK)
         universe = payload.get("universe", [])
         if not isinstance(universe, list) or len(universe) == 0:
@@ -84,6 +121,54 @@ TECH_UNIVERSE = _load_universe()
 BUFFER_LEN = 60
 SAMPLE_INTERVAL_SEC = 10
 
+# -- Sampling hygiene guards (added 2026-08-31) ------------------------------
+# TickerBuffer.add() previously appended a sample every SAMPLE_INTERVAL_SEC with
+# no session guard. BUFFER_LEN=60 at 10s means the deque holds exactly 600s of
+# tape, so outside RTH it fills with repeats of the last print (stdev -> 0.0),
+# and for the first 600s after the 09:30 bell mean/stdev are computed on a mix
+# of dead overnight prints and live ticks.
+#
+# Both guards below are strictly additive: with ENFORCE_RTH = False and
+# ENFORCE_WARMUP = False this class behaves exactly as it did before.
+ENFORCE_RTH    = True    # False -> sample around the clock (previous behaviour)
+ENFORCE_WARMUP = True    # False -> trust stats as soon as 5 samples exist
+
+# Sampling window as minutes since ET midnight. Widen for extended hours, e.g.
+# RTH_START_MIN = 4 * 60 (04:00 premarket) / RTH_END_MIN = 20 * 60 (20:00).
+RTH_START_MIN = 9 * 60 + 30      # 09:30 ET
+RTH_END_MIN   = 16 * 60          # 16:00 ET
+
+# A hole longer than this means the tape we resume on is NOT continuous with
+# what is already in the deque (overnight, Gateway drop, halt, host sleep), so
+# the warm-up count restarts. ~9 missed samples: long enough that one stalled
+# loop iteration does not needlessly cold-start an already-warmed buffer.
+MAX_SAMPLE_GAP_SEC = 90.0
+
+# Fresh post-gap samples required before stdev/z_score/slope are trusted.
+# 30 * 10s = 5 minutes of continuous live tape.
+WARMUP_SAMPLES = 30
+
+# TODO(holidays): UNHANDLED GAP -- this gate is weekday + clock only. On a full
+# NYSE/CBOE holiday, or on a 13:00 ET half-day close, it will still sample and
+# the buffer will refill with a frozen tape exactly as it does overnight.
+# The repo already keeps a hand-maintained calendar (_US_MARKET_HOLIDAYS in
+# brain/vix_mean_revert_brain.py, populated for 2025-2026 only), but importing
+# that module here would pull in the whole brain. Proper fix: factor that set
+# into a small shared calendar module and consult it from _in_sampling_window().
+
+
+def _in_sampling_window(ts: float) -> bool:
+    """True if epoch seconds `ts` land inside the sampling window, Mon-Fri ET.
+
+    Timezone conversion goes through zoneinfo, so EST/EDT is resolved from the
+    tz database rather than a hardcoded offset. Does NOT know about market
+    holidays -- see TODO(holidays) above.
+    """
+    t = datetime.fromtimestamp(ts, ET)
+    if t.weekday() >= 5:                      # Sat/Sun
+        return False
+    return RTH_START_MIN <= (t.hour * 60 + t.minute) < RTH_END_MIN
+
 # ── Plan-selection tuning ────────────────────────────────────────────────────
 # The scanner picks ONE best "alternative" play for the brain to consider when
 # VIX mean-reversion (the proven, precedence-taking edge) is NOT in play. It
@@ -106,11 +191,30 @@ class TickerBuffer:
         self.prices = deque(maxlen=BUFFER_LEN)
         self.times = deque(maxlen=BUFFER_LEN)
         self.ticker = None
+        # Samples collected since the most recent gap / session break. Tracked
+        # explicitly because len(self.prices) also counts stale pre-gap prints.
+        self.fresh_samples = 0
 
     def add(self, price, ts):
-        if price > 0 and (not self.times or ts - self.times[-1] >= SAMPLE_INTERVAL_SEC):
-            self.prices.append(price)
-            self.times.append(ts)
+        if price <= 0:
+            return
+        if ENFORCE_RTH and not _in_sampling_window(ts):
+            return
+        if self.times and ts - self.times[-1] < SAMPLE_INTERVAL_SEC:
+            return
+        if self.times and ts - self.times[-1] > MAX_SAMPLE_GAP_SEC:
+            self.fresh_samples = 0            # discontinuity -> re-warm
+        self.prices.append(price)
+        self.times.append(ts)
+        if self.fresh_samples < WARMUP_SAMPLES:
+            self.fresh_samples += 1
+
+    @property
+    def warmed_up(self):
+        """True once enough post-gap samples exist to trust dispersion stats."""
+        if not ENFORCE_WARMUP:
+            return True
+        return self.fresh_samples >= WARMUP_SAMPLES
 
     @property
     def mean(self):
@@ -118,6 +222,8 @@ class TickerBuffer:
 
     @property
     def stdev(self):
+        if not self.warmed_up:
+            return 0.0
         return statistics.stdev(self.prices) if len(self.prices) >= 5 else 0.0
 
     @property
@@ -128,6 +234,8 @@ class TickerBuffer:
 
     @property
     def z_score(self):
+        if not self.warmed_up:
+            return 0.0
         s = self.stdev
         if s <= 0 or not self.current:
             return 0.0
@@ -139,6 +247,11 @@ class TickerBuffer:
 
     @property
     def slope(self):
+        # Same warm-up gate as stdev: slope over a mixed dead/live window is
+        # just as contaminated, and _vix_trend_play() divides by (stdev+1e-9),
+        # which saturates to max confidence when stdev is forced to 0.0.
+        if not self.warmed_up:
+            return 0.0
         if len(self.prices) < 5: return 0.0
         n = min(10, len(self.prices))
         recent = list(self.prices)[-n:]
@@ -199,8 +312,40 @@ class AntigravityScanner:
             return "UNKNOWN", {}
 
     async def scan_loop(self):
+        last_universe_refresh = time.time()
         while True:
             now = time.time()
+            
+            # Periodic universe refresh (S002 Fix)
+            if now - last_universe_refresh > UNIVERSE_REFRESH_SEC:
+                new_universe = _load_universe()
+                global TECH_UNIVERSE
+                if set(new_universe) != set(TECH_UNIVERSE):
+                    print(f"[SCANNER] Universe changed. Reloading subscriptions...")
+                    
+                    # Unsubscribe old
+                    for sym in TECH_UNIVERSE:
+                        if sym not in new_universe and sym in self.buffers:
+                            if self.buffers[sym].ticker:
+                                try:
+                                    self.ib.cancelMktData(self.buffers[sym].ticker.contract)
+                                except Exception:
+                                    pass
+                            del self.buffers[sym]
+                            
+                    # Subscribe new
+                    for sym in new_universe:
+                        if sym not in self.buffers:
+                            self.buffers[sym] = TickerBuffer(sym)
+                            stock = Stock(sym, "SMART", "USD")
+                            try:
+                                await self.ib.qualifyContractsAsync(stock)
+                                self.buffers[sym].ticker = self.ib.reqMktData(stock, "", False, False)
+                            except Exception as e:
+                                print(f"[SCANNER] Failed to subscribe to {sym}: {e}")
+                                
+                    TECH_UNIVERSE = new_universe
+                last_universe_refresh = now
             
             # Update buffers
             for sym, buf in self.buffers.items():
@@ -225,6 +370,9 @@ class AntigravityScanner:
                 "bb_width": round(buf.bb_width, 4),
                 "stdev": round(buf.stdev, 4),
                 "n": len(buf.prices),
+                # Additive: lets consumers distinguish "no opinion yet" from a
+                # genuine z of 0.0, instead of inferring it from the value.
+                "warm": buf.warmed_up,
             }
         return out
 
@@ -332,6 +480,17 @@ class AntigravityScanner:
                     "reason": (f"VIX trending {vix_trend['side']} slope={vix_trend['slope']:.3f} "
                                f"vx_slope={vx_slope:.2f}"),
                 }
+
+        # Proposal Journal Logging (S002 Fix)
+        if plan["tradeable"]:
+            last = getattr(self, "last_proposal_plan", None)
+            last_ts = getattr(self, "last_proposal_ts", 0)
+            if not last or last["symbol"] != plan["symbol"] or last["strategy"] != plan["strategy"] or (now - last_ts > 60):
+                log_entry = plan.copy()
+                log_entry["ts"] = datetime.now(ET).isoformat()
+                append_jsonl(REPO / "antigravity_proposals.jsonl", log_entry)
+                self.last_proposal_plan = plan.copy()
+                self.last_proposal_ts = now
 
         # ── Back-compat target/ranking for the existing web UI ───────────────
         if is_mean_reverting:

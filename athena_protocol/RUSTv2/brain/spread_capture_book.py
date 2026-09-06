@@ -110,15 +110,19 @@ from statistics import median
 from typing import Dict, List, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
-# Paths (same conventions as mean_reversion_screener.py)
+# Paths (migrated to lib.paths)
 # ---------------------------------------------------------------------------
 _HERE            = Path(__file__).resolve().parent
 RUST_ROOT        = _HERE.parent                              # .../RUSTv2/
-PERMISSIONS_FILE = RUST_ROOT / "account_permissions.json"
-JOURNAL_FILE     = RUST_ROOT / "spread_capture_journal.jsonl"
+
+from lib.paths import (ACCOUNT_PERMISSIONS as PERMISSIONS_FILE,
+                       SPREAD_JOURNAL as JOURNAL_FILE,
+                       SPREAD_CAPTURE_STATE as STATE_FILE,
+                       VIX_BRAIN_STATE as BRAIN_STATE)
+from lib.journal import append_jsonl as _append_jsonl
+from lib.state import load_state, save_state
+
 BASELINE_FILE    = RUST_ROOT / "spread_capture_baseline.json"   # durable, NOT _*
-STATE_FILE       = RUST_ROOT / "_spread_capture_state.json"     # ephemeral mirror
-BRAIN_STATE      = RUST_ROOT / "_vix_brain_state.json"          # read-only VIX peek
 
 SCHEMA = "athena_spread_capture_v1"
 
@@ -168,13 +172,7 @@ def _save_json(path: Path, obj) -> None:
         print(f"[SPREAD-CAPTURE] write failed ({path.name}): {e}", file=sys.stderr)
 
 
-def _append_jsonl(path: Path, obj: dict) -> None:
-    try:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(obj, default=str) + "\n")
-    except Exception as e:
-        print(f"[SPREAD-CAPTURE] journal write failed ({path.name}): {e}",
-              file=sys.stderr)
+# _append_jsonl is now imported from lib.journal
 
 
 def read_regime() -> dict:

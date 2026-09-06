@@ -323,6 +323,274 @@ async def journal_import(payload: JournalImport):
             "skipped": len(payload.entries) - len(added), "count": len(entries)}
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Dashboard v2 endpoints — new for ATHENA_COMMAND.html
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Add brain/ to sys.path so we can import lib.* utilities
+_BRAIN_DIR = V2_ROOT / "brain"
+if str(_BRAIN_DIR) not in sys.path:
+    sys.path.insert(0, str(_BRAIN_DIR))
+
+from lib.journal import read_jsonl
+from lib.state import load_state
+
+# Journal name → file path mapping
+_JOURNAL_MAP = {
+    "mean_reversion_triggers": V2_ROOT / "mean_reversion_triggers.jsonl",
+    "mean_reversion_journal":  V2_ROOT / "mean_reversion_journal.jsonl",
+    "spread_capture":          V2_ROOT / "spread_capture_journal.jsonl",
+    "universe_selection":      V2_ROOT / "universe_selection.jsonl",
+    "vix_playbook_signals":    V2_ROOT / "vix_playbook_signals.jsonl",
+}
+
+# Log file name → path mapping
+_LOG_MAP = {
+    "vix_brain_log":      V2_ROOT / "_vix_brain.log",
+    "vix_brain_err":      V2_ROOT / "_vix_brain.err",
+    "intl_tracker_err":   V2_ROOT / "_intl_tracker.err",
+    "overnight_gap_log":  V2_ROOT / "_overnight_gap.log",
+    "overnight_gap_err":  V2_ROOT / "_overnight_gap.err",
+    "watchdog_log":       V2_ROOT / "_watchdog.log",
+    "watchdog_err":       V2_ROOT / "_watchdog.err",
+    "mr_screener_log":    V2_ROOT / "_mr_screener.log",
+    "mr_screener_err":    V2_ROOT / "_mr_screener.err",
+    "sniper_log":         V2_ROOT / "_sniper.log",
+    "sniper_err":         V2_ROOT / "_sniper.err",
+    "regime_trans_err":   V2_ROOT / "_regime_trans.err",
+    "antigravity_log":    V2_ROOT / "_antigravity.log",
+    "antigravity_err":    V2_ROOT / "_antigravity.err",
+    "athena_learn_log":   V2_ROOT / "_athena_learn.log",
+}
+
+OPERATOR_OVERRIDES = V2_ROOT / "operator_overrides.json"
+MANUAL_WATCHLIST   = V2_ROOT / "manual_watchlist.json"
+MR_STATE_JSON      = V2_ROOT / "_mean_reversion_live_state.json"
+OVERNIGHT_STATE    = V2_ROOT / "_vix_overnight_state.json"
+
+
+@app.get("/api/live/regime")
+async def live_regime():
+    """Full regime snapshot — local VIX regime + international profile."""
+    brain = load_state(BRAIN_STATE_JSON, default={})
+    intl = load_state(REGIME_JSON, default={})
+    return {
+        "vix_regime": brain.get("regime"),
+        "intl_regime": intl.get("regime"),
+        "intl_label": intl.get("regime_label"),
+        "intl_evidence": intl.get("evidence"),
+        "intl_profile": intl.get("profile"),
+        "intl_ts": intl.get("ts"),
+        "intl_seq": intl.get("seq"),
+    }
+
+
+@app.get("/api/live/pnl")
+async def live_pnl(period: str = "daily"):
+    """P&L breakdown computed from vix_trades.json."""
+    trades = load_state(TRADES_JSON, default=[])
+    if not isinstance(trades, list):
+        trades = []
+
+    # Compute P&L per trade
+    pnl_records = []
+    for t in trades:
+        pnl_val = t.get("premium_pnl", t.get("pnl", 0.0))
+        entry_ts = t.get("entry_timestamp")
+        exit_ts = t.get("exit_timestamp") or entry_ts
+        try:
+            dt = datetime.fromtimestamp(float(exit_ts or entry_ts or 0))
+        except Exception:
+            continue
+        pnl_records.append({
+            "date": dt.strftime("%Y-%m-%d"),
+            "week": f"{dt.year}-W{dt.isocalendar().week:02d}",
+            "month": dt.strftime("%Y-%m"),
+            "pnl": float(pnl_val) if pnl_val else 0.0,
+            "side": t.get("side", ""),
+            "strategy": t.get("strategy", "vix_mr"),
+        })
+
+    # Aggregate by period
+    buckets: Dict[str, float] = {}
+    for r in pnl_records:
+        key = r.get(period[:5], r["date"])  # daily→date, week→week, month→month
+        buckets[key] = buckets.get(key, 0.0) + r["pnl"]
+
+    total_pnl = sum(r["pnl"] for r in pnl_records)
+    wins = sum(1 for r in pnl_records if r["pnl"] > 0)
+    losses = sum(1 for r in pnl_records if r["pnl"] < 0)
+
+    return {
+        "period": period,
+        "buckets": dict(sorted(buckets.items())),
+        "total_pnl": round(total_pnl, 4),
+        "trade_count": len(pnl_records),
+        "wins": wins,
+        "losses": losses,
+        "win_rate": round(wins / max(wins + losses, 1), 4),
+    }
+
+
+@app.get("/api/journals/{book}")
+async def journal_read(book: str, last_n: int = 100):
+    """Read any JSONL journal by book name."""
+    if book not in _JOURNAL_MAP:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown journal '{book}'. Available: {list(_JOURNAL_MAP.keys())}",
+        )
+    path = _JOURNAL_MAP[book]
+    records = read_jsonl(path, last_n=last_n)
+    return {"book": book, "count": len(records), "records": records}
+
+
+@app.get("/api/live/logs")
+async def live_logs(process: str = "vix_brain_log", lines: int = 50):
+    """Tail any log or error file."""
+    if process not in _LOG_MAP:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown log '{process}'. Available: {list(_LOG_MAP.keys())}",
+        )
+    path = _LOG_MAP[process]
+    if not path.exists():
+        return {"process": process, "lines": [], "total": 0}
+    try:
+        all_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        tail = all_lines[-lines:] if len(all_lines) > lines else all_lines
+        return {"process": process, "lines": tail, "total": len(all_lines)}
+    except Exception as e:
+        return {"process": process, "lines": [f"Error reading: {e}"], "total": 0}
+
+
+@app.get("/api/live/all-state")
+async def all_state():
+    """Comprehensive state snapshot for the dashboard — one request, all data."""
+    brain = load_state(BRAIN_STATE_JSON, default={})
+    regime = load_state(REGIME_JSON, default={})
+    history = load_state(VIX_HISTORY_JSON, default=[])
+    watchdog = load_state(WATCHDOG_JSON, default={})
+    overrides = load_state(OPERATOR_OVERRIDES, default={})
+    watchlist = load_state(MANUAL_WATCHLIST, default=[])
+    mr_state = load_state(MR_STATE_JSON, default={})
+    overnight = load_state(OVERNIGHT_STATE, default={})
+
+    # Process scan
+    running: Dict[str, dict] = {}
+    targets = {
+        "vix_brain":            "vix_mean_revert_brain",
+        "intl_tracker":         "international_regime_tracker",
+        "sniper":               "athena_sniper",
+        "watchdog":             "watchdog",
+        "vix_overnight_gap":    "vix_overnight_gap",
+        "regime_trans_detector":"regime_transition_detector",
+        "session_reporter":     "session_reporter",
+        "antigravity_scanner":  "antigravity_scanner",
+        "mr_screener":          "mean_reversion_screener",
+    }
+    for proc in psutil.process_iter(["pid", "cmdline", "status", "cpu_percent", "memory_percent"]):
+        try:
+            cmdline = " ".join(proc.info["cmdline"] or [])
+            for label, token in targets.items():
+                if token in cmdline and label not in running:
+                    running[label] = {
+                        "pid":     proc.info["pid"],
+                        "status":  proc.info["status"],
+                        "cpu_pct": round(proc.info["cpu_percent"] or 0.0, 1),
+                        "mem_pct": round(proc.info["memory_percent"] or 0.0, 1),
+                    }
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
+    # P&L summary
+    trades = load_state(TRADES_JSON, default=[])
+    if not isinstance(trades, list):
+        trades = []
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_pnl = 0.0
+    total_pnl = 0.0
+    for t in trades:
+        pnl_val = t.get("premium_pnl", t.get("pnl", 0.0)) or 0.0
+        total_pnl += float(pnl_val)
+        exit_ts = t.get("exit_timestamp") or t.get("entry_timestamp")
+        try:
+            dt = datetime.fromtimestamp(float(exit_ts or 0))
+            if dt.strftime("%Y-%m-%d") == today_str:
+                today_pnl += float(pnl_val)
+        except Exception:
+            pass
+
+    return {
+        "brain": brain,
+        "regime": regime,
+        "vix_history": history[-200:] if isinstance(history, list) else [],
+        "processes": running,
+        "watchdog": watchdog,
+        "overrides": overrides,
+        "watchlist": watchlist,
+        "mr_state": mr_state,
+        "overnight": overnight,
+        "pnl_summary": {
+            "today": round(today_pnl, 4),
+            "total": round(total_pnl, 4),
+            "trade_count": len(trades),
+        },
+        "recent_trades": trades[-20:] if isinstance(trades, list) else [],
+    }
+
+
+class FreezeRequest(BaseModel):
+    freeze: bool
+    duration_hours: Optional[float] = None
+
+
+@app.post("/api/operator/freeze")
+async def operator_freeze(req: FreezeRequest):
+    """Set or clear ATHENA_FREEZE_PARAMS."""
+    # Write a marker file the brain checks
+    marker = V2_ROOT / "_freeze_params.json"
+    if req.freeze:
+        data = {
+            "frozen": True,
+            "frozen_at": datetime.now().isoformat(),
+            "duration_hours": req.duration_hours,
+        }
+        marker.write_text(json.dumps(data, indent=2))
+        os.environ["ATHENA_FREEZE_PARAMS"] = "1"
+        return {"status": "frozen", **data}
+    else:
+        if marker.exists():
+            marker.unlink()
+        os.environ.pop("ATHENA_FREEZE_PARAMS", None)
+        return {"status": "unfrozen"}
+
+
+class WatchlistRequest(BaseModel):
+    symbols: list[str]
+
+
+@app.post("/api/operator/watchlist")
+async def operator_watchlist(req: WatchlistRequest):
+    """Update manual_watchlist.json."""
+    MANUAL_WATCHLIST.write_text(json.dumps(req.symbols, indent=2))
+    return {"status": "ok", "symbols": req.symbols}
+
+
+@app.post("/api/operator/override")
+async def operator_override(params: LiveParamsRequest):
+    """Update operator_overrides.json — brain picks up on next cycle."""
+    current = load_state(OPERATOR_OVERRIDES, default={})
+    updates = {k: v for k, v in params.model_dump().items() if v is not None}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No overrides provided")
+    current.update(updates)
+    current["updated_at"] = datetime.now().isoformat()
+    OPERATOR_OVERRIDES.write_text(json.dumps(current, indent=2))
+    return {"status": "ok", "overrides": current}
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Static dashboard — serving BRAIN_STATUS.html from this origin is what makes
 # its relative fetch()es for the state JSONs work at all (file:// blocks them).
@@ -330,6 +598,7 @@ async def journal_import(payload: JournalImport):
 # ─────────────────────────────────────────────────────────────────────────────
 
 app.mount("/ui", StaticFiles(directory=str(V2_ROOT), html=True), name="ui")
+
 
 
 # ─────────────────────────────────────────────────────────────────────────────

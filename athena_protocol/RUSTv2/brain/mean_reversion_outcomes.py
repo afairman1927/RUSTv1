@@ -50,10 +50,9 @@ import statistics as st
 from datetime import datetime
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parent
-TRIGGER_FILE  = REPO / "mean_reversion_triggers.jsonl"
-OUTCOMES_FILE = REPO / "mean_reversion_outcomes.json"
+from lib.paths import MR_TRIGGERS as TRIGGER_FILE, MR_OUTCOMES as OUTCOMES_FILE
+from lib.journal import read_jsonl
+from lib.state import save_state
 
 
 def _dt(s: str) -> datetime:
@@ -61,15 +60,7 @@ def _dt(s: str) -> datetime:
 
 
 def load_triggers(path: Path = TRIGGER_FILE) -> list[dict]:
-    rows = []
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rows.append(json.loads(line))
-        except Exception:
-            pass
+    rows = read_jsonl(path)
     rows.sort(key=lambda r: r.get("ts", ""))
     return rows
 
@@ -295,7 +286,7 @@ def main() -> int:
         print(f"[OUTCOMES] {TRIGGER_FILE} not found"); return 1
     res = analyze(load_triggers())
     if not a.no_write:
-        OUTCOMES_FILE.write_text(json.dumps(res, indent=2))
+        save_state(OUTCOMES_FILE, res)
     if a.json:
         print(json.dumps(res, indent=2))
     else:
