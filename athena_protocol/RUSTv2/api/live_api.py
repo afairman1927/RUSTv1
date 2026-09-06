@@ -592,6 +592,210 @@ async def operator_override(params: LiveParamsRequest):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Process control — Start / Stop / Kill / Pause / Resume
+# ─────────────────────────────────────────────────────────────────────────────
+
+PAUSE_FLAG = V2_ROOT / "_brain_paused.json"
+MR_SCREENER_RECS = V2_ROOT / "screener_recommendations.jsonl"
+MR_JOURNAL = V2_ROOT / "mean_reversion_journal.jsonl"
+
+# Name → (script, token to find in psutil cmdline, extra args)
+_PROC_REG: dict[str, dict] = {
+    "vix_brain":       {"script": V2_ROOT / "brain" / "vix_mean_revert_brain.py",        "token": "vix_mean_revert_brain",           "args": []},
+    "intl_tracker":    {"script": V2_ROOT / "brain" / "international_regime_tracker.py",  "token": "international_regime_tracker",    "args": []},
+    "mr_screener":     {"script": V2_ROOT / "brain" / "mean_reversion_screener.py",       "token": "mean_reversion_screener",         "args": ["--watch"]},
+    "screener_agent":  {"script": V2_ROOT / "brain" / "screener_agent.py",               "token": "screener_agent",                  "args": ["--watch"]},
+    "l2_analyst":      {"script": V2_ROOT / "brain" / "l2_analyst.py",                   "token": "l2_analyst",                     "args": ["--watch"]},
+    "session_reporter": {"script": V2_ROOT / "brain" / "session_reporter.py",            "token": "session_reporter",               "args": []},
+    "antigravity":     {"script": V2_ROOT / "brain" / "antigravity_scanner.py",          "token": "antigravity_scanner",            "args": []},
+    "watchdog":        {"script": V2_ROOT / "watchdog.py",                               "token": "watchdog",                       "args": []},
+}
+
+def _find_pids(token: str) -> list[int]:
+    pids = []
+    for proc in psutil.process_iter(["pid", "cmdline"]):
+        try:
+            if token in " ".join(proc.info["cmdline"] or []):
+                pids.append(proc.info["pid"])
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    return pids
+
+
+@app.get("/api/control/status")
+async def control_status():
+    """Live status of every named process."""
+    result = {}
+    for name, cfg in _PROC_REG.items():
+        pids = _find_pids(cfg["token"])
+        result[name] = {"running": bool(pids), "pids": pids}
+    paused = PAUSE_FLAG.exists()
+    return {"processes": result, "paused": paused}
+
+
+@app.post("/api/control/stop/{name}")
+async def control_stop(name: str):
+    """Graceful SIGTERM to all PIDs matching the named process."""
+    if name not in _PROC_REG:
+        raise HTTPException(status_code=404, detail=f"Unknown process '{name}'")
+    pids = _find_pids(_PROC_REG[name]["token"])
+    killed = []
+    for pid in pids:
+        try:
+            p = psutil.Process(pid)
+            p.terminate()
+            killed.append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    return {"name": name, "action": "stop", "pids": killed}
+
+
+@app.post("/api/control/kill/{name}")
+async def control_kill(name: str):
+    """Force-kill (SIGKILL / terminate immediately) all PIDs for named process."""
+    if name not in _PROC_REG:
+        raise HTTPException(status_code=404, detail=f"Unknown process '{name}'")
+    pids = _find_pids(_PROC_REG[name]["token"])
+    killed = []
+    for pid in pids:
+        try:
+            p = psutil.Process(pid)
+            p.kill()
+            killed.append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    return {"name": name, "action": "kill", "pids": killed}
+
+
+@app.post("/api/control/start/{name}")
+async def control_start(name: str, background_tasks: BackgroundTasks):
+    """Start the named process (detached, logs to _<name>.log)."""
+    if name not in _PROC_REG:
+        raise HTTPException(status_code=404, detail=f"Unknown process '{name}'")
+    cfg = _PROC_REG[name]
+    script = Path(cfg["script"])
+    extra_args = cfg.get("args", [])
+    log_path = V2_ROOT / f"_{name}.log"
+
+    async def _spawn():
+        await asyncio.sleep(0.5)
+        try:
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+            with open(log_path, "a") as lf:
+                subprocess.Popen(
+                    [sys.executable, str(script)] + extra_args,
+                    cwd=str(script.parent),
+                    stdout=lf, stderr=subprocess.STDOUT,
+                    creationflags=flags,
+                )
+        except Exception as e:
+            logger.error(f"Start {name} failed: {e}")
+
+    background_tasks.add_task(_spawn)
+    return {"name": name, "action": "start", "script": str(script), "args": extra_args}
+
+
+@app.post("/api/control/pause")
+async def control_pause():
+    """Write pause flag — brain and agents check it each cycle."""
+    PAUSE_FLAG.write_text(json.dumps({"paused_at": datetime.now().isoformat()}))
+    return {"paused": True}
+
+
+@app.post("/api/control/resume")
+async def control_resume():
+    """Clear pause flag."""
+    if PAUSE_FLAG.exists():
+        PAUSE_FLAG.unlink()
+    return {"paused": False}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Combined closed P&L (VIX + equity MR)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/pnl/closed")
+async def pnl_closed_all():
+    """
+    Combined closed-trade P&L from all books.
+    Only includes trades with an exit timestamp (closed positions).
+    """
+    records = []
+    today_str = datetime.now().strftime("%Y-%m-%d")
+
+    # VIX trades (vix_trades.json)
+    vix = load_state(TRADES_JSON, default=[])
+    for t in (vix if isinstance(vix, list) else []):
+        if not t.get("exit_timestamp"):
+            continue
+        pnl = float(t.get("premium_pnl", t.get("pnl", 0.0)) or 0.0)
+        try:
+            dt = datetime.fromtimestamp(float(t["exit_timestamp"]))
+        except Exception:
+            continue
+        records.append({"book": "vix", "date": dt.strftime("%Y-%m-%d"),
+                         "symbol": "VIX", "pnl": pnl, "side": t.get("side", ""),
+                         "exit_ts": t["exit_timestamp"]})
+
+    # Equity MR journal (mean_reversion_journal.jsonl)
+    if MR_JOURNAL.exists():
+        try:
+            for line in MR_JOURNAL.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                t = json.loads(line)
+                if not t.get("exit_ts") and not t.get("exit_timestamp"):
+                    continue
+                pnl = float(t.get("pnl", t.get("realized_pnl", 0.0)) or 0.0)
+                raw_ts = t.get("exit_ts") or t.get("exit_timestamp", "")
+                try:
+                    dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                except Exception:
+                    continue
+                records.append({"book": "equity_mr", "date": dt.strftime("%Y-%m-%d"),
+                                 "symbol": t.get("symbol", "?"), "pnl": pnl,
+                                 "side": t.get("side", ""), "exit_ts": str(raw_ts)})
+        except Exception as e:
+            logger.warning(f"pnl_closed: MR journal error: {e}")
+
+    records.sort(key=lambda r: r["exit_ts"])
+    total = sum(r["pnl"] for r in records)
+    today_pnl = sum(r["pnl"] for r in records if r["date"] == today_str)
+    wins = sum(1 for r in records if r["pnl"] > 0)
+    losses = sum(1 for r in records if r["pnl"] < 0)
+
+    return {
+        "trades": records[-200:],
+        "total_pnl": round(total, 4),
+        "today_pnl": round(today_pnl, 4),
+        "trade_count": len(records),
+        "wins": wins,
+        "losses": losses,
+        "win_rate": round(wins / max(wins + losses, 1), 4),
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Withdraw — returns broker-specific portal URLs (auth happens in browser)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_WITHDRAW_URLS = {
+    "ibkr":   "https://www.interactivebrokers.com/en/index.php?f=4977",
+    "public": "https://public.com/settings/transfers",
+}
+
+
+@app.get("/api/withdraw/{broker}")
+async def withdraw_url(broker: str):
+    """Return the withdrawal portal URL for a broker."""
+    url = _WITHDRAW_URLS.get(broker.lower())
+    if not url:
+        raise HTTPException(status_code=404, detail=f"Unknown broker '{broker}'. Options: {list(_WITHDRAW_URLS)}")
+    return {"broker": broker, "url": url, "note": "Opens in browser — complete 2FA there"}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Static dashboard — serving BRAIN_STATUS.html from this origin is what makes
 # its relative fetch()es for the state JSONs work at all (file:// blocks them).
 # Mounted last so it cannot shadow the /api routes above.
